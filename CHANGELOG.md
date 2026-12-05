@@ -22,3 +22,8 @@ First build.
 - Works as an Audio FX and as an AU MIDI-controlled effect with a side chain.
 - All 50 controls fixed for good (`check/golden/layout-0.1.0.txt`).
 - Engine self-test, plugin-layer check with panel pictures, AU + VST3 build with auval and pluginval as hard gates.
+
+Logic test (both Macs, 2026-12-04): works. The panel, filtering at first-load level, Resonance and Cutoff sweeps (no
+crackles; self-oscillation near the top), the sine in tune with a piano from C3 to C5 as a MIDI-controlled effect, àradh
+strikes pinging at the note's pitch with Decay setting the length, Zoom 150% and Quality 8x saved and reopened, no
+clicks at 8x.

@@ -9,8 +9,8 @@ tràigh Signature Edition) were used only to understand what the controls do.
 In Logic: **Audio Units > particledots > Hashigo LPF** (Audio FX slot), or **AU MIDI-controlled Effects > particledots >
 Hashigo LPF** (instrument slot of a Software Instrument track).
 
-Status: **milestone 1 (0.1.0) built; waiting for the Logic test on both Macs.** Milestone 2 (modulation and factory
-presets) is planned below.
+Status: **milestone 1 (0.1.0) tested in Logic on both Macs and works.** Milestone 2 (modulation and factory presets) is
+planned below.
 
 ## The panel
 
@@ -213,4 +213,13 @@ Open Font License, `plugin/Fonts/OFL-Marcellus.txt`), both built into the plugin
 
 ## Test results
 
-(Filled in after the Logic test of each milestone.)
+**Milestone 1 (0.1.0), 2026-12-04: works.** M4 Mac mini (macOS Tahoe, Logic Pro 11.2.2) and Intel Mac (macOS 12.7.8,
+Logic Pro 10.7.8), run 47454353077:
+
+- As an Audio FX on drums and a synth part: the panel as the approved draft; filtered and about as loud as with the
+  plugin off.
+- Resonance swept from fully left to fully right, and Cutoff swept, while playing: no crackles or pops; the filter
+  self-oscillates (whistles) near the top of the knob as described.
+- As an AU MIDI-controlled effect, Resonance full, Cutoff at C4: notes C3, C4 and C5 play in tune with a piano.
+- àradh mode, Bias and Sweep fully left: each note pings at its pitch and Decay sets its length (very LPG-like).
+- Zoom 150% and Quality 8x, saved and reopened: both came back; no clicks or artifacts at 8x.
