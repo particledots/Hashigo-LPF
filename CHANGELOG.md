@@ -22,6 +22,11 @@ Modulation, the new mixer sources and the factory presets. No control added, ren
   sample; tests for every new source and menu entry; the presets' levels on every build; CPU limits kept with every
   modulation running (measured 2x 5.5%, 4x 9.5%, 8x 16.3%); Logic's tempo reaching the synced LFOs.
 
+Logic test (Intel Mac, 2026-12-04, run 47462645398): works. Bar Sweep and Eighth Wobble in time on drums; Compressor,
+Noise Gate and Drum Pings about as loud as bypassed; East Coast and West Coast Synth Voice played by notes; Sine Waveform
+Generator in tune with a piano from C3 to C5; 1V/Oct from LFO 1 lighting its controls, sweeping, Sync showing bar
+lengths. Nothing adverse detected.
+
 ## 0.1.0 (milestone 1)
 
 First build.

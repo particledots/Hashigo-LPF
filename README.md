@@ -9,8 +9,8 @@ tràigh Signature Edition) were used only to understand what the controls do.
 In Logic: **Audio Units > particledots > Hashigo LPF** (Audio FX slot), or **AU MIDI-controlled Effects > particledots >
 Hashigo LPF** (instrument slot of a Software Instrument track).
 
-Status: **milestone 1 (0.1.0) tested in Logic on both Macs and works. Milestone 2 (0.2.0: modulation, Noise and Note
-saw, factory presets) is built and waiting for its Logic test on the Intel Mac.**
+Status: **finished. Milestone 1 (0.1.0) tested in Logic on both Macs and works; milestone 2 (0.2.0: modulation, Noise
+and Note saw, factory presets) tested in Logic on the Intel Mac and works.**
 
 ## The panel
 
@@ -192,7 +192,7 @@ they use Strike by Gate with Threshold at 0 dB, following the mixer, which never
    1V/Oct modulation input with depth; the LFO and Envelope entries of the FM, Strike and CV menus; the follower as a
    source), Noise and Note saw as mixer sources, and factory presets (level matched with pink noise, a drum loop and a
    bass line; the manuals' patches where they fit; never changing Snap, Scale, Key or Quality). No control is added or
-   changed. Tested on the Intel Mac. **Built (0.2.0); waiting for its Logic test.**
+   changed. Tested on the Intel Mac: works.
 
 ## Later (ideas, not built unless asked)
 
@@ -277,6 +277,16 @@ Fonts: Space Grotesk (SIL Open Font License, `plugin/Fonts/OFL-SpaceGrotesk.txt`
 Open Font License, `plugin/Fonts/OFL-Marcellus.txt`), both built into the plugin.
 
 ## Test results
+
+**Milestone 2 (0.2.0), 2026-12-04: works.** Intel Mac (macOS 12.7.8, Logic Pro 10.7.8), run 47462645398. All six steps of
+the test list behaved as described; nothing adverse detected:
+
+- As an Audio FX on drums: Bar Sweep and Eighth Wobble move in time with the song.
+- Compressor, Noise Gate and Drum Pings on drums: about as loud as bypassed.
+- As an AU MIDI-controlled effect: East Coast Synth Voice and West Coast Synth Voice play as synth voices from notes.
+- Sine Waveform Generator: C3, C4 and C5 in tune with a piano.
+- Init with 1V/Oct from LFO 1 at Depth +50%: LFO 1's controls light up, the sound sweeps, Sync shows bar lengths.
+- A project saved with 0.1.0 (step 6, where one was at hand).
 
 **Milestone 1 (0.1.0), 2026-12-04: works.** M4 Mac mini (macOS Tahoe, Logic Pro 11.2.2) and Intel Mac (macOS 12.7.8,
 Logic Pro 10.7.8), run 47454353077:
