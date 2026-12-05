@@ -9,7 +9,8 @@
 //   inputs  In 1: the track (or Logic's side chain, while the track has been silent for 2 s and the side chain plays:
 //           how Logic feeds a MIDI-controlled effect), or the side chain. In 2: Sub (a square one octave below In 1's
 //           signal, from a divider, as on the tràigh Signature Edition) or the side chain. In 3: Sub (one octave below
-//           In 2's signal) or the side chain. Noise and Note saw: 0.2.0.
+//           In 2's signal) or the side chain. Any of the three: Noise (white, a separate one per side) or Note saw (a
+//           band-limited saw at the last note's pitch), both 0.5 at their peaks.
 //   mixer   each input's level (audio taper below the centre, unity at the centre, up to +18 dB above it) and, above the
 //           centre, a soft clip (band-limited, at the oversampled rate). In àradh mode only In 1 is heard.
 //   VCA     àradh mode only: before (Pre) or after (Post) the ladder. Its gain is Bias (+ the CV, if assigned) plus the
@@ -22,8 +23,14 @@
 //   then    Level -> Mix with the dry In 1 signal -> Limit (soft knee, from PEDWAR) -> down to the project rate.
 //
 // Cutoff: the knob (20 Hz .. 20 kHz) + Fine + key tracking (Keys x the last MIDI note from middle C) with Pitch Snap /
-// Scale / Key on the knobs' part, + the Strike envelope x Sweep, + the CV; then linear FM (the cutoff moves in proportion
-// to itself) at the oversampled rate.
+// Scale / Key on the knobs' part, + the Strike envelope x Sweep, + the CV, + the 1V/Oct modulation input (Depth x
+// 4 octaves x its source); then linear FM (the cutoff moves in proportion to itself) at the oversampled rate.
+//
+// Modulation (0.2.0, at the project rate): LFO 1 and LFO 2 (0.01 .. 20 Hz or synced to Logic's tempo and bar; seven
+// shapes, band-limited), the Envelope (an ADSR held while a note is held), the follower, the note sine and the side
+// chain. They reach the sound only through the FM, Strike by, CV and 1V/Oct menus; with all of those on their 0.1.0
+// entries (and no Noise or Note saw in the mixer) the sound is exactly 0.1.0's, sample for sample (the engine test
+// compares it with a frozen copy). Changing a menu to or from a new source cross-fades (20 ms).
 //
 // àradh extras (at the project rate): the Strike envelope (1 ms rise, falls 60 dB in the Decay time; struck by notes,
 // the gate, or the Strike button), the envelope follower (Pre: the mixer's output, Post: the ladder's output; 0 .. 8 V),
@@ -70,7 +77,9 @@ namespace hl
         void noteOn (int note, float velocity);
         void noteOff (int note);
         void allNotesOff();
-        void setTransport (double, bool, double) {}     // (0.2.0: the synced LFOs)
+        // Logic's tempo and song position, once per block before process(). ppq < 0: unknown. Synced LFOs follow the bar
+        // while Logic plays, and run on at the tempo while it is stopped.
+        void setTransport (double bpm, bool playing, double ppq);
 
         // inL / inR: the track (inR may be nullptr: mono). sideL / sideR: Logic's side chain (either may be nullptr).
         // outL / outR: numSamples each. Never writes to the inputs.
@@ -96,6 +105,9 @@ namespace hl
         float inPeak (int input) const { return inMeter[std::clamp (input, 0, 2)].load (std::memory_order_relaxed); }
         float outPeak (int sd) const   { return outMeter[std::clamp (sd, 0, 1)].load (std::memory_order_relaxed); }
         bool sidechainFeeding() const  { return scFeeding.load (std::memory_order_relaxed); }
+        float lfoNow (int k) const     { return shownLfo[std::clamp (k, 0, 1)].load (std::memory_order_relaxed); }    // -1 .. 1
+        float envNow() const           { return shownEnv.load (std::memory_order_relaxed); }   // 0 .. 1
+        float octNow() const           { return shownOct.load (std::memory_order_relaxed); }   // octaves (the 1V/Oct input)
 
     private:
         struct Ramp      // linear move towards a target, used for every switch so none of them clicks
@@ -120,8 +132,33 @@ namespace hl
             double hpX = 0.0, hpY = 0.0;          // the output's DC blocker
         };
 
+        // A menu's source, cross-faded (20 ms) when it changes to or from a new (0.2.0) source; 0.1.0's own entries
+        // switch as they did in 0.1.0.
+        struct Slot
+        {
+            int cur = 0, prev = 0;
+            float w = 1.0f;                       // 0 .. 1: from prev to cur
+            void want (int s, bool fade, float step)
+            {
+                if (s != cur) { if (fade) { prev = cur; w = 0.0f; } else w = 1.0f; cur = s; }
+                else if (w < 1.0f) w = std::min (1.0f, w + step);
+            }
+            bool uses (int s) const { return cur == s || (w < 1.0f && prev == s); }
+        };
+        struct Lfo
+        {
+            double phase = 0.0;
+            float r0 = 0.0f, r1 = 0.0f;           // the random shapes' last and next values
+            unsigned seed = 1u;
+            float s1 = 0.0f, s2 = 0.0f;           // the band-limiting smoother
+            float raw (int shape) const;
+            float random();
+        };
+
         void setQuality (int q);
-        void schedule (float strike);             // a note's strike, due when its sound reaches the ladder
+        void schedule (float strike, int gate);   // a note's strike and the Envelope's gate (+1 on, -1 off), due when
+                                                  // its sound reaches the ladder
+        void resetModulation();
         void updatePitch();
         double tickLadder (Ladder& L, double x, double G, double k) const;
 
@@ -148,8 +185,8 @@ namespace hl
         unsigned seedState = 0x2545F491u;
 
         // Strike
-        struct Event { long long due; float strike; };
-        static constexpr int kMaxEvents = 64;
+        struct Event { long long due; float strike; int gate; };
+        static constexpr int kMaxEvents = 256;
         Event events[kMaxEvents] {};
         int evHead = 0, evCount = 0;
         long long clock = 0;
@@ -182,7 +219,22 @@ namespace hl
         int noteNow = 60;
         double nsPhase = 0.0;                     // the note sine (FM source), per oversampled sample
 
+        // modulation (0.2.0)
+        Lfo lfo[2];
+        float lfoOut[2] = {};
+        double lfoInc[2] = {};
+        float lfoSmooth = 0.1f;
+        double bpm = 120.0, ppqNow = -1.0;
+        bool hostPlaying = false, transportNew = false;
+        float envVal = 0.0f, envAttackStep = 0.01f, envDecayMul = 0.999f, envReleaseMul = 0.999f, envSus = 0.6f;
+        int envStage = 0;                         // 0 idle, 1 attack, 2 decay / sustain, 3 release
+        Slot fmSlot, cvSlot, octSlot;
+        float octDep = 0.0f;
+        unsigned noiseState[2] = { 0x1234567u, 0x89ABCDEu };
+        double sawPhase = 0.0;
+
         std::atomic<float> shownHz, shownK, shownStrike, shownVca, shownFollow, shownFollowDb, shownCv, inMeter[3], outMeter[2];
+        std::atomic<float> shownLfo[2], shownEnv, shownOct;
         std::atomic<bool> shownGate { false }, scFeeding { false };
         std::atomic<int> strikes { 0 };
     };

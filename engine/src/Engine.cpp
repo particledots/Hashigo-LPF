@@ -34,6 +34,9 @@ Engine::Engine()
     shownCv.store (0.0f);
     for (auto& m : inMeter) m.store (0.0f);
     for (auto& m : outMeter) m.store (0.0f);
+    for (auto& m : shownLfo) m.store (0.0f);
+    shownEnv.store (0.0f);
+    shownOct.store (0.0f);
     for (auto& l : lim) l.fn = { 0.6, 0.4 };                   // the PEDWAR master limiter: linear to 0.6, flat at 1.0
     for (auto& row : clip) for (auto& c : row) c.fn = { 0.5, 0.75 };   // x kMixClip: linear to 1.0, flat at 2.5
 }
@@ -76,6 +79,7 @@ void Engine::prepare (double sampleRate, int)
     subAtt      = onePoleCoef (0.001, sr);
     subRel      = onePoleCoef (0.030, sr);
     holdSamples = (int) (kSidechainHold * sr);
+    lfoSmooth   = onePoleCoef (0.001, sr);          // two of these: the LFOs' band limit (about 160 Hz)
     reset();
 }
 
@@ -99,7 +103,7 @@ void Engine::reset()
     aradh.v = P.mode == ModeAradh ? 1.0f : 0.0f;
     pre.v = P.vcaRoute == RoutePre ? 1.0f : 0.0f;
     limitOn.v = P.limit ? 1.0f : 0.0f;
-    fmOn.v = (P.fmSource == FmNoteSine || P.fmSource == FmSide) ? 1.0f : 0.0f;
+    fmOn.v = P.fmSource != FmOff ? 1.0f : 0.0f;
     const float lv[3] = { P.in1Level, P.in2Level, P.in3Level };
     for (int i = 0; i < 3; ++i)
     {
@@ -139,6 +143,7 @@ void Engine::reset()
     shownK.store (k0);
     shownStrike.store (0.0f);
     shownVca.store (g0);
+    resetModulation();
 }
 
 void Engine::setQuality (int q)
@@ -175,14 +180,16 @@ void Engine::noteOn (int note, float velocity)
     noteNow = note;                                               // last note wins
     updatePitch();
     const Params& P = params;
+    float strike = 0.0f;
     if (P.mode == ModeAradh && (P.strikeBy == StrikeNotes || P.strikeBy == StrikeNotesOrGate))
-        schedule (P.velocity ? std::max (0.02f, std::clamp (velocity, 0.0f, 1.0f)) : 1.0f);
+        strike = P.velocity ? std::max (0.02f, std::clamp (velocity, 0.0f, 1.0f)) : 1.0f;
+    schedule (strike, 1);                                         // and the Envelope starts (again)
 }
 
-void Engine::schedule (float strike)
+void Engine::schedule (float strike, int gate)
 {
     if (evCount == kMaxEvents) { evHead = (evHead + 1) % kMaxEvents; --evCount; }     // (never in practice)
-    events[(evHead + evCount) % kMaxEvents] = { clock + trigDelay, strike };
+    events[(evHead + evCount) % kMaxEvents] = { clock + trigDelay, strike, gate };
     ++evCount;
 }
 
@@ -193,13 +200,75 @@ void Engine::noteOff (int note)
         {
             std::memmove (noteStack + i, noteStack + i + 1, sizeof (int) * (size_t) (stackSize - i - 1));
             --stackSize;
+            if (stackSize == 0) schedule (0.0f, -1);              // the last note let go: the Envelope's release
             break;
         }
     // Releasing the sounding note goes back to a note still held; with none held, the pitch stays where it was.
     if (note == noteNow && stackSize > 0) { noteNow = noteStack[stackSize - 1]; updatePitch(); }
 }
 
-void Engine::allNotesOff() { stackSize = 0; }
+void Engine::allNotesOff()
+{
+    if (stackSize > 0) schedule (0.0f, -1);
+    stackSize = 0;
+}
+
+// ------------------------------------------------------------------------------------------------ modulation (0.2.0)
+
+void Engine::setTransport (double tempo, bool playing, double ppq)
+{
+    bpm = (tempo > 1.0 && tempo < 2000.0) ? tempo : 120.0;
+    hostPlaying = playing;
+    ppqNow = ppq;
+    transportNew = true;
+}
+
+float Engine::Lfo::random()
+{
+    seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+    return (float) ((double) seed / 4294967295.0 * 2.0 - 1.0);
+}
+
+// The shapes before band-limiting (from MODUQUAD). Each cycle starts where the square rises.
+float Engine::Lfo::raw (int shape) const
+{
+    const float p = (float) phase;
+    switch (shape)
+    {
+        case ShapeTriangle:     return p < 0.25f ? 4.0f * p : (p < 0.75f ? 2.0f - 4.0f * p : 4.0f * p - 4.0f);
+        case ShapeSawUp:        return 2.0f * p - 1.0f;
+        case ShapeSawDown:      return 1.0f - 2.0f * p;
+        case ShapeSquare:       return p < 0.5f ? 1.0f : -1.0f;
+        case ShapeRandomSteps:  return r1;
+        case ShapeRandomSmooth: return r0 + (r1 - r0) * (0.5f - 0.5f * (float) std::cos (kPi * (double) p));
+        default:                return (float) std::sin (2.0 * kPi * phase);
+    }
+}
+
+void Engine::resetModulation()
+{
+    const Params& P = params;
+    for (int k = 0; k < 2; ++k)
+    {
+        auto& L = lfo[k];
+        L.phase = 0.0;
+        L.seed = k == 0 ? 0x9E3779B9u : 0x7F4A7C15u;
+        L.r0 = L.random();
+        L.r1 = L.random();
+        L.s1 = L.s2 = lfoOut[k] = L.raw (std::clamp (P.lfoShape[k], 0, kNumShapes - 1));
+    }
+    envVal = 0.0f;
+    envStage = 0;
+    fmSlot = Slot(); fmSlot.cur = fmSlot.prev = P.fmSource;
+    cvSlot = Slot(); cvSlot.cur = cvSlot.prev = P.cvSource;
+    octSlot = Slot(); octSlot.cur = octSlot.prev = P.octSource;
+    octDep = std::clamp (P.octDepth, -1.0f, 1.0f);
+    noiseState[0] = 0x1234567u; noiseState[1] = 0x89ABCDEu;
+    sawPhase = 0.0;
+    for (int k = 0; k < 2; ++k) shownLfo[k].store (lfoOut[k]);
+    shownEnv.store (0.0f);
+    shownOct.store (0.0f);
+}
 
 // ------------------------------------------------------------------------------------------------ the divider
 
@@ -277,7 +346,7 @@ void Engine::process (const float* inL, const float* inR, const float* sideL, co
     const bool driveWanted[3] = { P.in1Level > 0.5f, P.in2Level > 0.5f, P.in3Level > 0.5f };
     const float tLevel = levelGain (P.level);
     const float tMix = std::clamp (P.mix, 0.0f, 1.0f);
-    const bool fmLive = P.fmSource == FmNoteSine || P.fmSource == FmSide;       // (LFOs and Envelope: 0.2.0)
+    const bool fmLive = P.fmSource != FmOff;
     const float tFm = std::clamp (P.fmAmount, 0.0f, 1.0f);
     const float tCv = std::clamp (P.cvAmount, -1.0f, 1.0f);
     const bool cvT[4] = { P.cvVca, P.cvCutoff, P.cvRes, P.cvDecay };
@@ -287,6 +356,39 @@ void Engine::process (const float* inL, const float* inR, const float* sideL, co
     const float thr = std::clamp (P.threshold, -60.0f, 0.0f);
     const float noteHz = 261.62556f * std::exp2 ((float) (noteNow - 60) / 12.0f);
     const double nsInc = (double) noteHz / osRate;
+
+    // ---- modulation, once per block: what the time knobs mean now, and the synced LFOs' place in the bar
+    {
+        envAttackStep = (float) (1.0 / std::max (1.0, envAttackMs (P.envAttack) * 0.001 * sr));
+        envDecayMul = (float) std::exp (std::log (0.01) / std::max (1.0, envTimeMs (P.envDecay) * 0.001 * sr));
+        envReleaseMul = (float) std::exp (std::log (0.01) / std::max (1.0, envTimeMs (P.envRelease) * 0.001 * sr));
+        envSus = std::clamp (P.envSustain, 0.0f, 1.0f);
+        for (int k = 0; k < 2; ++k)
+            lfoInc[k] = (P.lfoSync[k] ? bpm / 60.0 / kDivisionBeats[divisionIndex (P.lfoRate[k])] : (double) lfoHz (P.lfoRate[k])) / sr;
+    }
+    bool wrapDue[2] = { false, false };          // a synced LFO moved on to a new cycle at the block's start
+    if (transportNew)
+    {
+        transportNew = false;
+        if (hostPlaying && ppqNow >= 0.0)
+            for (int k = 0; k < 2; ++k)
+                if (P.lfoSync[k])
+                {
+                    auto& L = lfo[k];
+                    const double beats = kDivisionBeats[divisionIndex (P.lfoRate[k])];
+                    const double ph = ppqNow / beats - std::floor (ppqNow / beats);
+                    if (ph < L.phase - 0.5) { L.phase = ph; wrapDue[k] = true; }         // the bar says a new cycle began
+                    else if (ph > L.phase + 0.5) { if (! (L.phase < 0.05 && ph > 0.95)) L.phase = ph; }   // moved back
+                    else L.phase = ph;                                                // a small correction
+                }
+    }
+    const float tOctDep = std::clamp (P.octDepth, -1.0f, 1.0f);
+    const double sawInc = std::min (0.45, (double) noteHz / sr);
+    const bool useNoise = P.in1Source == In1Noise || P.in2Source == InNoise || P.in3Source == InNoise;
+    const bool useSaw = P.in1Source == In1NoteSaw || P.in2Source == InNoteSaw || P.in3Source == InNoteSaw;
+    auto newFm = [] (int s) { return s == FmLfo1 || s == FmLfo2 || s == FmEnv; };
+    auto newCv = [] (int s) { return s == CvLfo1 || s == CvLfo2 || s == CvEnv || s == CvNoteSine; };
+    float octLast = 0.0f;
 
     // the Strike button: a rising edge strikes (in àradh mode)
     if (P.strike && ! lastStrikeParam && isAradh) pendingStrike = std::max (pendingStrike, 1.0f);
@@ -312,19 +414,43 @@ void Engine::process (const float* inL, const float* inR, const float* sideL, co
         const float sideMono = 0.5f * (sl + sr_);
         if (i == 0) sidePrev = sideMono;
 
+        // Noise and Note saw (0.2.0), made only while an input uses them
+        float nz[2] = { 0.0f, 0.0f }, saw = 0.0f;
+        if (useNoise)
+            for (int c = 0; c < 2; ++c)
+            {
+                unsigned& st = noiseState[c];
+                st ^= st << 13; st ^= st >> 17; st ^= st << 5;
+                nz[c] = kSourcePeak * (float) ((double) st / 4294967295.0 * 2.0 - 1.0);
+            }
+        if (useSaw)
+        {
+            sawPhase += sawInc;
+            if (sawPhase >= 1.0) sawPhase -= 1.0;
+            const double ph = sawPhase, dt = sawInc;
+            double v = 2.0 * ph - 1.0;                              // band-limited at the jump (polyBLEP)
+            if (ph < dt) { const double x = ph / dt; v -= x + x - x * x - 1.0; }
+            else if (ph > 1.0 - dt) { const double x = (ph - 1.0) / dt; v -= x * x + x + x + 1.0; }
+            saw = kSourcePeak * (float) v;
+        }
+
         // the three sources
         float src[3][2] = {};
         switch (P.in1Source)
         {
             case In1Track: src[0][0] = tl + side.v * (sl - tl); src[0][1] = tr + side.v * (sr_ - tr); break;
             case In1Side:  src[0][0] = sl; src[0][1] = sr_; break;
-            default: break;                                              // Noise, Note saw: 0.2.0
+            case In1Noise: src[0][0] = nz[0]; src[0][1] = nz[1]; break;
+            case In1NoteSaw: src[0][0] = src[0][1] = saw; break;
+            default: break;
         }
         const float sub1 = sub[0].next (0.5f * (src[0][0] + src[0][1]), subAtt, subRel);
         switch (P.in2Source)
         {
             case InSub:  src[1][0] = src[1][1] = sub1; break;
             case InSide: src[1][0] = sl; src[1][1] = sr_; break;
+            case InNoise: src[1][0] = nz[0]; src[1][1] = nz[1]; break;
+            case InNoteSaw: src[1][0] = src[1][1] = saw; break;
             default: break;
         }
         const float sub2 = sub[1].next (0.5f * (src[1][0] + src[1][1]), subAtt, subRel);
@@ -332,6 +458,8 @@ void Engine::process (const float* inL, const float* inR, const float* sideL, co
         {
             case InSub:  src[2][0] = src[2][1] = sub2; break;
             case InSide: src[2][0] = sl; src[2][1] = sr_; break;
+            case InNoise: src[2][0] = nz[0]; src[2][1] = nz[1]; break;
+            case InNoteSaw: src[2][0] = src[2][1] = saw; break;
             default: break;
         }
 
@@ -341,6 +469,10 @@ void Engine::process (const float* inL, const float* inR, const float* sideL, co
         limitOn.to (P.limit ? 1.0f : 0.0f, rampStep);
         fmOn.to (fmLive ? 1.0f : 0.0f, rampStep);
         for (int t = 0; t < 4; ++t) cvOn[t].to (cvT[t] ? 1.0f : 0.0f, rampStep);
+        fmSlot.want (P.fmSource, newFm (P.fmSource) || newFm (fmSlot.cur), rampStep);
+        cvSlot.want (P.cvSource, newCv (P.cvSource) || newCv (cvSlot.cur), rampStep);
+        octSlot.want (P.octSource, true, rampStep);
+        octDep += smoothKnob * (tOctDep - octDep);
         for (int k = 0; k < 3; ++k)
         {
             const float target = lvTarget[k] * (k > 0 ? 1.0f - aradh.v : 1.0f);      // àradh mode: In 1 only
@@ -363,10 +495,40 @@ void Engine::process (const float* inL, const float* inR, const float* sideL, co
         while (evCount > 0 && events[evHead].due <= clock)
         {
             pendingStrike = std::max (pendingStrike, events[evHead].strike);
+            if (events[evHead].gate > 0) envStage = 1;                          // the Envelope starts (from where it is)
+            else if (events[evHead].gate < 0 && envStage != 0) envStage = 3;    // and is let go
             evHead = (evHead + 1) % kMaxEvents;
             --evCount;
         }
         ++clock;
+
+        // ---- modulation sources (project rate; 0.2.0). They touch the sound only through the menus.
+        bool lfoWrapped[2] = { wrapDue[0], wrapDue[1] };
+        wrapDue[0] = wrapDue[1] = false;
+        float lfoBefore[2], envBefore = envVal;
+        for (int k = 0; k < 2; ++k)
+        {
+            auto& L = lfo[k];
+            lfoBefore[k] = lfoOut[k];
+            L.phase += lfoInc[k];
+            if (L.phase >= 1.0) { L.phase -= std::floor (L.phase); lfoWrapped[k] = true; }
+            if (lfoWrapped[k]) { L.r0 = L.r1; L.r1 = L.random(); }
+            const float r = L.raw (std::clamp (P.lfoShape[k], 0, kNumShapes - 1));
+            L.s1 += lfoSmooth * (r - L.s1);                       // two one-poles at about 160 Hz: no shape has a hard edge
+            L.s2 += lfoSmooth * (L.s1 - L.s2);
+            lfoOut[k] = L.s2;
+        }
+        if (envStage == 1)
+        {
+            envVal += envAttackStep;
+            if (envVal >= 1.0f) { envVal = 1.0f; envStage = 2; }
+        }
+        else if (envStage == 2) envVal = envSus + (envVal - envSus) * envDecayMul;
+        else if (envStage == 3)
+        {
+            envVal *= envReleaseMul;
+            if (envVal < 1.0e-5f) { envVal = 0.0f; envStage = 0; }
+        }
 
         // ---- follower and gate (from the last sample's oversampled audio)
         {
@@ -382,14 +544,22 @@ void Engine::process (const float* inL, const float* inR, const float* sideL, co
         lastGate = gate;
 
         // ---- the CV input (volts, after Amount; àradh mode only)
-        float volts = 0.0f;
-        switch (P.cvSource)
+        auto cvVolts = [&] (int s) -> float
         {
-            case CvNormal: volts = P.toCv == ToCvFollow ? std::min (kFollowVolts, kFollowVolts * follow)
-                                 : (P.toCv == ToCvGate ? kGateVolts * gateSlew : 0.0f); break;
-            case CvSide:   volts = kAudioVolts * sideMono; break;
-            default: break;                                              // LFO 1, LFO 2, Envelope, Note sine: 0.2.0
-        }
+            switch (s)
+            {
+                case CvNormal:   return P.toCv == ToCvFollow ? std::min (kFollowVolts, kFollowVolts * follow)
+                                      : (P.toCv == ToCvGate ? kGateVolts * gateSlew : 0.0f);
+                case CvSide:     return kAudioVolts * sideMono;
+                case CvLfo1:     return kLfoVolts * lfoOut[0];
+                case CvLfo2:     return kLfoVolts * lfoOut[1];
+                case CvEnv:      return kEnvVolts * envVal;
+                case CvNoteSine: return kNoteSineVolts * (float) std::sin (2.0 * kPi * nsPhase);
+                default:         return 0.0f;
+            }
+        };
+        float volts = cvVolts (cvSlot.cur);
+        if (cvSlot.w < 1.0f) { const float old = cvVolts (cvSlot.prev); volts = old + (volts - old) * cvSlot.w; }
         cvNow = cvAmt * volts * aradh.v;
         const float cvVcaTerm = cvOn[0].v * cvNow / kCvVcaVolts;
         const float cvOct = cvOn[1].v * cvNow * kCvOctPerVolt;
@@ -403,6 +573,7 @@ void Engine::process (const float* inL, const float* inR, const float* sideL, co
             {
                 trig = pendingStrike;
                 if (gateRose && (P.strikeBy == StrikeGate || P.strikeBy == StrikeNotesOrGate)) trig = std::max (trig, 1.0f);
+                if ((P.strikeBy == StrikeLfo1 && lfoWrapped[0]) || (P.strikeBy == StrikeLfo2 && lfoWrapped[1])) trig = std::max (trig, 1.0f);
             }
             pendingStrike = 0.0f;
             if (trig > 0.0f)
@@ -433,7 +604,41 @@ void Engine::process (const float* inL, const float* inR, const float* sideL, co
         const double gPre = 1.0 + aradh.v * pre.v * (gv - 1.0);
         const double gPost = 1.0 + aradh.v * (1.0f - pre.v) * (gv - 1.0);
         lastVca = gv;
-        const double lf = (double) (logF + strikeA * sweepOct + cvOct);
+        // the 1V/Oct modulation input (0.2.0): the slow sources here, the note sine per oversampled sample below
+        float octCtl = 0.0f, octNs = 0.0f;
+        const bool octOn = octSlot.cur != OctOff || (octSlot.w < 1.0f && octSlot.prev != OctOff);
+        if (octOn)
+        {
+            auto value = [&] (int s, float& ns) -> float
+            {
+                switch (s)
+                {
+                    case OctLfo1:     return lfoOut[0];
+                    case OctLfo2:     return lfoOut[1];
+                    case OctEnv:      return envVal;
+                    case OctFollow:   return std::min (1.0f, follow);
+                    case OctSide:     return sideMono;
+                    case OctNoteSine: ns = 1.0f; return 0.0f;
+                    default:          return 0.0f;
+                }
+            };
+            float nsCur = 0.0f, nsPrev = 0.0f;
+            float v = value (octSlot.cur, nsCur);
+            float n = nsCur;
+            if (octSlot.w < 1.0f)
+            {
+                const float old = value (octSlot.prev, nsPrev);
+                v = old + (v - old) * octSlot.w;
+                n = nsPrev + (nsCur - nsPrev) * octSlot.w;
+            }
+            octCtl = octDep * kOctModMax * v;
+            octNs = octDep * kOctModMax * n;
+        }
+        float lfF = logF + strikeA * sweepOct + cvOct;
+        if (octOn) lfF += octCtl;
+        const double lf = (double) lfF;
+        // linear FM: the slow sources' value at the start and the end of this sample
+        const float fmEnd[3] = { lfoOut[0], lfoOut[1], envVal }, fmStart[3] = { lfoBefore[0], lfoBefore[1], envBefore };
         const double fm = (double) (fmAmt * fmOn.v * (1.0f - aradh.v));
         const double seedAmp = k > kKOsc ? kSeed * std::min (1.0, (double) (k - kKOsc) / (double) (kKMax - kKOsc)) : 0.0;
 
@@ -460,12 +665,27 @@ void Engine::process (const float* inL, const float* inR, const float* sideL, co
         {
             const double w = (double) (s + 1) / (double) fac;
             const double lfs = startLf + (lf - startLf) * w;
-            double hz = std::exp2 (lfs);
+            const bool nsWanted = octNs != 0.0f || (fm != 0.0 && fmSlot.uses (FmNoteSine));
+            const double nsv = nsWanted ? std::sin (2.0 * kPi * nsPhase) : 0.0;
+            double hz;
+            if (octNs != 0.0f) { hz = std::exp2 (lfs + (double) octNs * nsv); octLast = octCtl + octNs * (float) nsv; }
+            else hz = std::exp2 (lfs);
             if (fm != 0.0)
             {
-                double src = 0.0;
-                if (P.fmSource == FmNoteSine) src = std::sin (2.0 * kPi * nsPhase);
-                else if (P.fmSource == FmSide) src = (double) (sidePrev + (sideMono - sidePrev) * (float) w);
+                auto fmSrc = [&] (int fs) -> double
+                {
+                    switch (fs)
+                    {
+                        case FmNoteSine: return nsv;
+                        case FmSide:     return (double) (sidePrev + (sideMono - sidePrev) * (float) w);
+                        case FmLfo1:     return (double) fmStart[0] + (double) (fmEnd[0] - fmStart[0]) * w;
+                        case FmLfo2:     return (double) fmStart[1] + (double) (fmEnd[1] - fmStart[1]) * w;
+                        case FmEnv:      return (double) fmStart[2] + (double) (fmEnd[2] - fmStart[2]) * w;
+                        default:         return 0.0;
+                    }
+                };
+                double src = fmSrc (fmSlot.cur);
+                if (fmSlot.w < 1.0f) { const double old = fmSrc (fmSlot.prev); src = old + (src - old) * (double) fmSlot.w; }
                 hz *= 1.0 + fm * src;
             }
             nsPhase += nsInc;
@@ -515,6 +735,7 @@ void Engine::process (const float* inL, const float* inR, const float* sideL, co
             lastHz = hz;
         }
         prevLogHz = lf; prevCg = cg; prevVcaPre = gPre; prevVcaPost = gPost;
+        if (octNs == 0.0f) octLast = octCtl;
         followPreAbs = preAbs;
         followPostAbs = postAbs;
         sidePrev = sideMono;
@@ -580,6 +801,9 @@ void Engine::process (const float* inL, const float* inR, const float* sideL, co
     for (int k = 0; k < 3; ++k) inMeter[k].store (peakIn[k], std::memory_order_relaxed);
     for (int sd = 0; sd < 2; ++sd) outMeter[sd].store (peakOut[sd], std::memory_order_relaxed);
     scFeeding.store (side.v > 0.5f, std::memory_order_relaxed);
+    for (int k = 0; k < 2; ++k) shownLfo[k].store (lfoOut[k], std::memory_order_relaxed);
+    shownEnv.store (envVal, std::memory_order_relaxed);
+    shownOct.store (octLast, std::memory_order_relaxed);
     (void) lastHz;
 }
 

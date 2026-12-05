@@ -117,13 +117,50 @@ namespace
         for (const char* a : { in2Level, in3Level, in2Source, in3Source, fmAmount, fmSource }) if (id == a) return true;
         return false;
     }
-    bool isMilestone2 (const juce::String& id)
+    // The follower's own controls: in tràigh mode they are live too while the follower drives the 1V/Oct input.
+    bool isFollowerKnob (const juce::String& id)
     {
         using namespace HlParams;
-        for (const char* a : { lfo1Rate, lfo1Shape, lfo1Sync, lfo2Rate, lfo2Shape, lfo2Sync, envAttack, envDecay, envSustain,
-                               envRelease, octSource, octDepth, "preset" })
-            if (id == a) return true;
-        return false;
+        return id == followFrom || id == followAttack || id == followRelease;
+    }
+    // A lamp for a modulation source: its brightness follows the source (0 .. 1); a thin ring while nothing uses it.
+    void modLamp (juce::Graphics& g, float x, float y, float amount, bool used, float r = 2.8f)
+    {
+        if (! used || amount < 0.02f)
+        {
+            g.setColour (muted().withMultipliedAlpha (used ? 1.0f : dimAlpha));
+            g.drawEllipse (x - r + 0.3f, y - r + 0.3f, 2.0f * r - 0.6f, 2.0f * r - 0.6f, 0.9f);
+            return;
+        }
+        const float a = juce::jlimit (0.0f, 1.0f, amount);
+        g.setColour (lamp().withAlpha (0.22f * a));
+        g.fillEllipse (x - r * 2.2f, y - r * 2.2f, r * 4.4f, r * 4.4f);
+        g.setColour (lamp().withAlpha (0.3f + 0.7f * a));
+        g.fillEllipse (x - r, y - r, r * 2.0f, r * 2.0f);
+    }
+    // What the modulation sources reach now (the dimming rules and the lamps).
+    struct ModUse { bool lfo[2], env, follower, followerInTraigh; };
+    ModUse modUse (const hl::Params& s)
+    {
+        const bool aradh = s.mode == hl::ModeAradh;
+        const bool anyTarget = s.cvVca || s.cvCutoff || s.cvRes || s.cvDecay;
+        const bool strikeGate = s.strikeBy == hl::StrikeGate || s.strikeBy == hl::StrikeNotesOrGate;
+        const bool normal = s.cvSource == hl::CvNormal;
+        ModUse u {};
+        for (int k = 0; k < 2; ++k)
+            u.lfo[k] = (! aradh && s.fmSource == hl::FmLfo1 + k) || (aradh && s.strikeBy == hl::StrikeLfo1 + k)
+                    || (aradh && anyTarget && s.cvSource == hl::CvLfo1 + k) || s.octSource == hl::OctLfo1 + k;
+        u.env = (! aradh && s.fmSource == hl::FmEnv) || (aradh && anyTarget && s.cvSource == hl::CvEnv) || s.octSource == hl::OctEnv;
+        u.follower = (aradh && ((normal && s.toCv != hl::ToCvOff && anyTarget) || strikeGate)) || s.octSource == hl::OctFollow;
+        u.followerInTraigh = ! aradh && s.octSource == hl::OctFollow;
+        return u;
+    }
+    // The label of the line into the ladder from above: the notes (key tracking) and the 1V/Oct modulation input.
+    juce::String notesLabel (const hl::Params& s)
+    {
+        const bool notes = s.keys > 0.0f, oct = s.octSource != hl::OctOff;
+        if (notes && oct) return juce::String (juce::CharPointer_UTF8 ("NOTES \xc2\xb7 1V/OCT"));
+        return notes ? "NOTES" : (oct ? "1V/OCT" : "");
     }
 }
 
@@ -150,7 +187,7 @@ const std::vector<HashigoPanel::KnobInfo>& HashigoPanel::knobInfo()
         { followRelease,552.0f, 416.0f, 16.0f, "RELEASE", false, 60.0f },
         { threshold,    624.0f, 416.0f, 16.0f, "THRESHOLD", false, 60.0f },
         { cvAmount,     766.0f, 428.0f, 24.0f, "AMOUNT", true, 80.0f },
-        // milestone 2 (dimmed)
+        // modulation
         { lfo1Rate,      58.0f, 628.0f, 16.0f, "RATE", false, 58.0f },
         { lfo2Rate,     228.0f, 628.0f, 16.0f, "RATE", false, 58.0f },
         { envAttack,    392.0f, 628.0f, 14.0f, "ATT", false, 44.0f },
@@ -240,7 +277,7 @@ HashigoPanel::HashigoPanel (HashigoAudioProcessor& p) : proc (p)
     }
     menuFor (cvSource, "SOURCE", { "NORMAL", "SIDE", "LFO 1", "LFO 2", "ENV", "NOTE SINE" }, { 730, 488, 166, 20 });
 
-    // Modulation (milestone 2, dimmed)
+    // Modulation
     const juce::StringArray shapes { "SINE", "TRI", "SAW UP", "SAW DN", "SQUARE", "RND STEP", "RND SMTH" };
     menuFor (lfo1Shape, "", shapes, { 90, 606, 92, 20 });
     menuFor (lfo2Shape, "", shapes, { 260, 606, 92, 20 });
@@ -248,7 +285,7 @@ HashigoPanel::HashigoPanel (HashigoAudioProcessor& p) : proc (p)
     segs (lfo2Sync, { "SYNC" }, { 260, 636, (int) HlSegments::naturalWidth ("SYNC") + 2, 20 }, Kind::Option);
     menuFor (octSource, "", { "OFF", "LFO 1", "LFO 2", "ENV", "FOLLOW", "NOTE SINE", "SIDE" }, { 626, 606, 94, 20 });
 
-    // Presets (milestone 2; Logic's preset menu has the same list)
+    // Presets (Logic's preset menu has the same list)
     {
         juce::StringArray shortNames;
         for (const auto& info : hl::presets::kInfo) shortNames.add (info.shortName);
@@ -330,22 +367,24 @@ juce::Array<juce::Rectangle<int>> HashigoPanel::liveAreas()
     a.add ({ 468, 54, 436, 115 });          // the signal path
     a.add ({ 22, 206, 244, 18 });           // the input lamps
     a.add ({ 86, 236, 120, 18 });           // the ÷2 links
-    a.add ({ 18, 290, 250, 13 });           // the inputs' values
-    a.add ({ 290, 297, 200, 13 });          // Cutoff's and Resonance's values
-    a.add ({ 500, 264, 116, 12 });          // Fine's and Keys' values
-    a.add ({ 636, 290, 92, 13 });           // FM Amount's value
-    a.add ({ 750, 290, 84, 13 });           // Level's value
-    a.add ({ 836, 264, 54, 12 });           // Mix's value
-    a.add ({ 18, 476, 88, 13 });            // Bias's value
     a.add ({ 100, 456, 82, 14 });           // the VCA meter
-    a.add ({ 200, 476, 92, 13 });           // Decay's value
-    a.add ({ 290, 450, 56, 12 });           // Sweep's value
-    a.add ({ 456, 450, 206, 12 });          // the follower's values
     a.add ({ 666, 400, 36, 34 });           // the gate lamp
     a.add ({ 456, 516, 222, 16 });          // the follower meter
-    a.add ({ 722, 476, 88, 13 });           // CV Amount's value
     a.add ({ 726, 518, 174, 16 });          // the CV meter
+    a.add ({ 64, 574, 660, 20 });           // the LFOs' lamps, the Envelope's and the 1V/Oct meters (one strip)
     return a;
+}
+
+// Where a knob's value is drawn (redrawn only when it changes, or its knob is dimmed or lit).
+juce::Rectangle<int> HashigoPanel::valueArea (const KnobInfo& k)
+{
+    const float y = k.r > 20.0f ? k.y + k.r + 33.0f : k.y + k.r + 27.0f;
+    return juce::Rectangle<float> (k.x - k.room * 0.5f - 3.0f, y - 11.0f, k.room + 6.0f, 15.0f).getSmallestIntegerContainer();
+}
+
+juce::Rectangle<int> HashigoPanel::presetArea()
+{
+    return { 750, 622, 150, 32 };
 }
 
 juce::String HashigoPanel::valueText (const char* idc) const
@@ -390,10 +429,13 @@ void HashigoPanel::timerCallback()
     if (sc != lastStrikes) { lastStrikes = sc; strikeFrames = 4; }
     else if (strikeFrames > 0) --strikeFrames;
 
-    // the mode dims the other mode's sections, in the fixed artwork too
-    if (shown.mode != shownMode)
+    // the mode dims the other mode's sections, in the fixed artwork too (and the follower's lights up in tràigh mode while
+    // it drives the 1V/Oct input)
+    const auto use = modUse (shown);
+    const int key = shown.mode * 2 + (use.followerInTraigh ? 1 : 0);
+    if (key != shownMode)
     {
-        shownMode = shown.mode;
+        shownMode = key;
         backdrop.repaint();
     }
 
@@ -404,17 +446,14 @@ void HashigoPanel::timerCallback()
     const bool strikeGate = shown.strikeBy == hl::StrikeGate || shown.strikeBy == hl::StrikeNotesOrGate;
     const bool strikeNotes = shown.strikeBy == hl::StrikeNotes || shown.strikeBy == hl::StrikeNotesOrGate;
     const bool normal = shown.cvSource == hl::CvNormal;
-    const bool followUsed = (normal && shown.toCv != hl::ToCvOff && anyTarget) || strikeGate;
     const bool gateUsed = (normal && shown.toCv == hl::ToCvGate && anyTarget) || strikeGate;
-    const bool fmLive = shown.fmSource == hl::FmNoteSine || shown.fmSource == hl::FmSide;
-    const bool cvLive = shown.cvSource == hl::CvNormal || shown.cvSource == hl::CvSide;
+    const bool fmLive = shown.fmSource != hl::FmOff;
     for (auto* c : getChildren())
     {
         if (c == &backdrop) continue;
         const auto id = c->getComponentID();
         bool off = false;
-        if (isMilestone2 (id)) off = true;
-        else if (isAradhOnly (id)) off = ! aradh;
+        if (isAradhOnly (id)) off = ! aradh && ! (use.followerInTraigh && isFollowerKnob (id));
         else if (isTraighOnly (id)) off = aradh;
         if (! off)
         {
@@ -423,10 +462,14 @@ void HashigoPanel::timerCallback()
             else if (id == fmAmount) off = ! fmLive;
             else if (id == pitchKey) off = shown.scale == 0;
             else if (id == velocity) off = ! strikeNotes;
-            else if (id == followAttack || id == followRelease || id == followFrom) off = ! followUsed;
+            else if (isFollowerKnob (id)) off = ! use.follower;
             else if (id == threshold) off = ! gateUsed;
             else if (id == toCv) off = ! normal;
-            else if (id == cvAmount) off = ! anyTarget || ! cvLive;
+            else if (id == cvAmount) off = ! anyTarget;
+            else if (id == lfo1Rate || id == lfo1Shape || id == lfo1Sync) off = ! use.lfo[0];
+            else if (id == lfo2Rate || id == lfo2Shape || id == lfo2Sync) off = ! use.lfo[1];
+            else if (id == envAttack || id == envDecay || id == envSustain || id == envRelease) off = ! use.env;
+            else if (id == octDepth) off = shown.octSource == hl::OctOff;
         }
         dim (c, off);
     }
@@ -436,14 +479,32 @@ void HashigoPanel::timerCallback()
     if (presetMenu != nullptr && presetMenu->getSelectedId() != proc.getCurrentProgram() + 1)
         presetMenu->setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
 
+    // Knob values and the preset's lines change only when a control does: redrawn then, not 30 times a second.
+    const auto& info = knobInfo();
+    if (shownValues.size() != (int) info.size()) { shownValues.clearQuick(); for (size_t i = 0; i < info.size(); ++i) shownValues.add ({}); }
+    for (size_t i = 0; i < info.size(); ++i)
+    {
+        auto* c = findChildById (info[i].id);
+        const juce::String t = valueText (info[i].id) + ((c != nullptr && ! c->isEnabled()) ? "|dim" : "");
+        if (t != shownValues[(int) i]) { shownValues.set ((int) i, t); repaint (valueArea (info[i])); }
+    }
+    if (proc.getCurrentProgram() != shownPreset) { shownPreset = proc.getCurrentProgram(); repaint (presetArea()); }
+
     for (const auto& r : liveAreas()) repaint (r);
+}
+
+juce::Component* HashigoPanel::findChildById (const char* id) const
+{
+    for (auto* ch : getChildren()) if (ch->getComponentID() == id) return ch;
+    return nullptr;
 }
 
 // ------------------------------------------------------------------------------------------------ fixed artwork
 
 void HashigoPanel::paintBackdrop (juce::Graphics& g)
 {
-    const bool aradh = shownMode == hl::ModeAradh;
+    const bool aradh = shownMode / 2 == hl::ModeAradh;
+    const bool followerLit = aradh || (shownMode % 2) == 1;      // tràigh mode with the follower on the 1V/Oct input
     g.setColour (panel());
     g.fillRoundedRectangle (getLocalBounds().toFloat(), 12.0f);
 
@@ -466,11 +527,13 @@ void HashigoPanel::paintBackdrop (juce::Graphics& g)
     if (! aradh) g.beginTransparencyLayer (dimAlpha);
     frame (g, 14.5f, 372.5f, 170, 170, "VCA", false);
     frame (g, 196.5f, 372.5f, 236, 170, "STRIKE", false);
-    frame (g, 444.5f, 372.5f, 262, 170, u8 ("FOLLOWER  \xc2\xb7  GATE"), false);
     frame (g, 718.5f, 372.5f, 187, 170, "CV", false);
     if (! aradh) g.endTransparencyLayer();
-    frame (g, 14.5f, 558.5f, 716, 150, u8 ("MODULATION  \xc2\xb7  MILESTONE 2"), false);
-    frame (g, 742.5f, 558.5f, 163, 150, u8 ("PRESETS  \xc2\xb7  M2"), false);
+    if (! followerLit) g.beginTransparencyLayer (dimAlpha);
+    frame (g, 444.5f, 372.5f, 262, 170, u8 ("FOLLOWER  \xc2\xb7  GATE"), false);
+    if (! followerLit) g.endTransparencyLayer();
+    frame (g, 14.5f, 558.5f, 716, 150, "MODULATION", false);
+    frame (g, 742.5f, 558.5f, 163, 150, "PRESETS", false);
 
     // The response strip: its box, the frequency grid and labels, the 0 dB line
     g.setColour (gold().withAlpha (0.6f));
@@ -498,7 +561,7 @@ void HashigoPanel::paintBackdrop (juce::Graphics& g)
     for (const auto& k : knobInfo())
     {
         const juce::String id (k.id);
-        const bool dimmed = isMilestone2 (id) || (isAradhOnly (id) && ! aradh) || (isTraighOnly (id) && aradh);
+        const bool dimmed = (isAradhOnly (id) && ! aradh && ! (followerLit && isFollowerKnob (id))) || (isTraighOnly (id) && aradh);
         if (dimmed) g.beginTransparencyLayer (dimAlpha);
         juce::Path arc;
         arc.addCentredArc (k.x, k.y, k.r, k.r, 0.0f, juce::degreesToRadians (-135.0f), juce::degreesToRadians (135.0f), true);
@@ -524,27 +587,30 @@ void HashigoPanel::paintBackdrop (juce::Graphics& g)
     textIn (g, "GAIN", rowFont(), 137.0f, 452.0f, goldText(), juce::Justification::centred);
     textAt (g, u8 ("\xe2\x88\x92" "36"), 104.0f, 482.0f, muted(), 8.5f, juce::Justification::centredLeft, false, 0.0f);
     textAt (g, "+18", 176.0f, 482.0f, muted(), 8.5f, juce::Justification::centredRight, false, 0.0f);
-    textIn (g, "SOURCE", rowFont(), 509.0f, 478.0f, goldText(), juce::Justification::centred);
     textIn (g, "TO CV", rowFont(), 630.0f, 478.0f, goldText(), juce::Justification::centred);
     textAt (g, "LEVEL", 690.0f, 527.0f, muted(), 8.5f, juce::Justification::centred, false, 0.6f);
     textAt (g, "GATE", 684.0f, 431.0f, muted(), 9.5f, juce::Justification::centred, false, 1.3f);
     textIn (g, "TARGETS", rowFont(), 850.0f, 397.0f, goldText(), juce::Justification::centred);
     textIn (g, "STRIKE", smallCaps(), 390.0f, 446.0f, text(), juce::Justification::centred);
     if (! aradh) g.endTransparencyLayer();
+    if (! followerLit) g.beginTransparencyLayer (dimAlpha);
+    textIn (g, "SOURCE", rowFont(), 509.0f, 478.0f, goldText(), juce::Justification::centred);
+    if (! followerLit) g.endTransparencyLayer();
 
-    // Modulation (milestone 2): the group titles, dividers and a note
-    g.beginTransparencyLayer (dimAlpha);
+    // Modulation: the group titles, dividers and a note
     textIn (g, "LFO 1", rowFont(), 30.0f, 586.0f, goldText(), juce::Justification::centredLeft);
     textIn (g, "LFO 2", rowFont(), 200.0f, 586.0f, goldText(), juce::Justification::centredLeft);
     textIn (g, "ENVELOPE", rowFont(), 372.0f, 586.0f, goldText(), juce::Justification::centredLeft);
     textIn (g, "1V/OCT", rowFont(), 574.0f, 586.0f, goldText(), juce::Justification::centredLeft);
     g.setColour (faint());
     for (float x : { 188.0f, 358.0f, 558.0f }) g.fillRect (x - 0.3f, 576.0f, 0.6f, 114.0f);
-    textAt (g, "+ LFO / ENVELOPE IN THE FM, STRIKE AND CV MENUS", 372.0f, 700.0f, muted(), 8.5f, juce::Justification::centred, false, 0.8f);
+    textAt (g, "LFO 1, LFO 2 AND ENVELOPE ALSO IN THE FM, STRIKE BY AND CV MENUS", 372.0f, 700.0f, muted(), 8.5f, juce::Justification::centred, false, 0.8f);
+    // the 1V/Oct meter's scale
+    textAt (g, u8 ("\xe2\x88\x92" "4"), 622.0f, 597.0f, muted(), 8.0f, juce::Justification::centredLeft, false, 0.0f);
+    textAt (g, "+4", 718.0f, 597.0f, muted(), 8.0f, juce::Justification::centredRight, false, 0.0f);
+    // Presets: what a preset leaves alone
     textAt (g, u8 ("KEEPS SNAP \xc2\xb7 SCALE"), 824.0f, 666.0f, muted(), 8.5f, juce::Justification::centred, false, 0.8f);
     textAt (g, u8 ("KEY \xc2\xb7 QUALITY"), 824.0f, 680.0f, muted(), 8.5f, juce::Justification::centred, false, 0.8f);
-    textAt (g, "first-load settings", 824.0f, 640.0f, muted(), 10.0f, juce::Justification::centred, false, 0.4f);
-    g.endTransparencyLayer();
 }
 
 // ------------------------------------------------------------------------------------------------ live drawing
@@ -641,9 +707,10 @@ void HashigoPanel::paintPath (juce::Graphics& g)
         char buf[32];
         hl::formatHz (eng.cutoffNow(), buf, (int) sizeof (buf));
         textIn (g, buf, pathFont(), 661.0f, 141.0f, muted(), juce::Justification::centred);
-        const bool fm = shown.fmSource == hl::FmNoteSine || shown.fmSource == hl::FmSide;
-        if (fm) { textIn (g, "FM", pathFont(), 636.0f, 72.0f, muted(), juce::Justification::centred); line (g, 636.0f, 76.0f, 636.0f, y - 14.0f); }
-        if (shown.keys > 0.0f) { textIn (g, "NOTES", pathFont(), 686.0f, 72.0f, muted(), juce::Justification::centred); line (g, 686.0f, 76.0f, 686.0f, y - 14.0f); }
+        const bool fm = shown.fmSource != hl::FmOff;
+        if (fm) { textIn (g, "FM", pathFont(), 630.0f, 72.0f, muted(), juce::Justification::centred); line (g, 630.0f, 76.0f, 630.0f, y - 14.0f); }
+        const auto nl = notesLabel (shown);
+        if (nl.isNotEmpty()) { textIn (g, nl, pathFont(), 688.0f, 72.0f, muted(), juce::Justification::centred); line (g, 688.0f, 76.0f, 688.0f, y - 14.0f); }
         line (g, 712.0f, y, 776.0f, y);
         circleNode (g, 784.0f, y);
         textIn (g, "LEVEL", pathFont(), 784.0f, 136.0f, muted(), juce::Justification::centred);
@@ -679,10 +746,10 @@ void HashigoPanel::paintPath (juce::Graphics& g)
         stroke (g, p);
     }
     drawLamp (g, strikeX, 82.0f, eng.strikeNow() > 0.05f, 2.2f);
-    if (shown.keys > 0.0f)
+    if (const auto nl = notesLabel (shown); nl.isNotEmpty())
     {
         const float nx = pre ? lad1 - 14.0f : lad0 + 16.0f;
-        textIn (g, "NOTES", pathFont(), nx, 70.0f, muted(), juce::Justification::centred);
+        textIn (g, nl, pathFont(), nx, 70.0f, muted(), juce::Justification::centred);
         line (g, nx, 76.0f, nx, y - 14.0f);
     }
 
@@ -692,7 +759,7 @@ void HashigoPanel::paintPath (juce::Graphics& g)
     const bool normal = shown.cvSource == hl::CvNormal;
     const bool followShown = (normal && shown.toCv != hl::ToCvOff && anyTarget) || strikeGate;
     const float tapX = shown.followFrom == hl::FollowPost ? (pre ? lad1 + 14.0f : lad1 + 19.0f) : 512.0f;
-    const bool cvShown = anyTarget && (shown.cvSource == hl::CvSide || (normal && shown.toCv != hl::ToCvOff));
+    const bool cvShown = anyTarget && (! normal || shown.toCv != hl::ToCvOff);
     const float cvLane = 138.0f;
     if (followShown)
     {
@@ -779,7 +846,7 @@ void HashigoPanel::paintOverChildren (juce::Graphics& g)
     link (173.0f, 200.0f, shown.in3Source == hl::InSub);
 
     // àradh: the VCA meter, the gate lamp, the follower meter with its threshold, the CV meter
-    const float da = aradh ? 1.0f : dimAlpha;
+    float da = aradh ? 1.0f : dimAlpha;              // (changed for a moment for the meters that follow other rules)
     auto bar = [&] (float x0, float x1, float yb, float frac, bool centre)
     {
         g.setColour (faint().withMultipliedAlpha (da));
@@ -799,12 +866,38 @@ void HashigoPanel::paintOverChildren (juce::Graphics& g)
         bar (104.0f, 174.0f, 464.0f, (vdb + 36.0f) / 54.0f, false);          // -36 .. +18 dB
         if (aradh) drawLamp (g, 684.0f, 410.0f, eng.gateOn(), 3.2f);
         else { g.setColour (muted().withMultipliedAlpha (dimAlpha)); g.drawEllipse (684.0f - 2.9f, 410.0f - 2.9f, 5.8f, 5.8f, 0.9f); }
-        const float fdb = aradh ? eng.followDb() : -120.0f;
-        bar (462.0f, 670.0f, 524.0f, (fdb + 60.0f) / 60.0f, false);          // -60 .. 0 dB
+        const auto use = modUse (shown);
+        const bool folLit = aradh || use.followerInTraigh;
+        const float fdb = folLit ? eng.followDb() : -120.0f;
+        {
+            const float keep = da;
+            da = folLit ? 1.0f : dimAlpha;
+            bar (462.0f, 670.0f, 524.0f, (fdb + 60.0f) / 60.0f, false);      // -60 .. 0 dB
+            da = keep;
+        }
         const float tx = 462.0f + (670.0f - 462.0f) * (shown.threshold + 60.0f) / 60.0f;
         g.setColour (gold().withMultipliedAlpha (da));
         g.fillRect (tx - 0.55f, 519.0f, 1.1f, 10.0f);
         bar (732.0f, 894.0f, 526.0f, aradh ? eng.cvVolts() / 8.0f : 0.0f, true);   // -8 .. +8 V
+
+        // Modulation: the LFOs' lamps, the Envelope's meter, the 1V/Oct meter (-4 .. +4 octaves)
+        modLamp (g, 74.0f, 583.0f, 0.5f + 0.5f * eng.lfoNow (0), use.lfo[0]);
+        modLamp (g, 244.0f, 583.0f, 0.5f + 0.5f * eng.lfoNow (1), use.lfo[1]);
+        {
+            const float keep = da;
+            da = use.env ? 1.0f : dimAlpha;
+            bar (436.0f, 546.0f, 584.0f, eng.envNow(), false);
+            da = shown.octSource != hl::OctOff ? 1.0f : dimAlpha;
+            bar (622.0f, 716.0f, 584.0f, shown.octSource != hl::OctOff ? eng.octNow() / hl::kOctModMax : 0.0f, true);
+            da = keep;
+        }
+    }
+
+    // Presets: two lines about the one chosen
+    {
+        const auto& info = hl::presets::kInfo[juce::jlimit (0, hl::presets::kNumPresets - 1, proc.getCurrentProgram())];
+        textAt (g, u8 (info.line1), 824.0f, 634.0f, muted(), 9.5f, juce::Justification::centred, false, 0.4f);
+        if (info.line2[0] != 0) textAt (g, u8 (info.line2), 824.0f, 648.0f, muted(), 9.5f, juce::Justification::centred, false, 0.4f);
     }
 }
 

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.0 (milestone 2)
+
+Modulation, the new mixer sources and the factory presets. No control added, renamed, reordered or re-ranged
+(`check/golden/layout-0.1.0.txt` unchanged).
+
+- LFO 1 and LFO 2: 0.01 to 20 Hz or synced to Logic's tempo and bar (8 bars to 1/32), seven band-limited shapes.
+- The Envelope: an ADSR started by notes, held while a note is held.
+- The 1V/Oct modulation input: LFO 1, LFO 2, Envelope, Follower, Note sine, Side chain, Depth +-4 octaves, in both modes.
+- The menus' new entries: FM from LFO 1, LFO 2, Envelope; Strike by LFO 1, LFO 2 (once per cycle, on the beat when
+  synced); CV from LFO 1, LFO 2, Envelope, Note sine. Changing to or from a new source cross-fades (20 ms).
+- Noise (white, one per side) and Note saw (band-limited, at the last note) in the In 1, In 2 and In 3 menus.
+- 14 factory presets besides Init, level matched within 1 dB (pink noise, drums, bass line); seven from the manuals'
+  patches (East Coast Synth Voice, Sine Waveform Generator, Audio Rate Filter, West Coast Synth Voice, Compressor,
+  Expander, Noise Gate). None changes Pitch Snap, Scale, Key or Quality.
+- The panel: Modulation and Presets lit, with each LFO's lamp, the Envelope's meter, the 1V/Oct meter and the preset's
+  two lines; the modulation controls dimmed while nothing uses them; "1V/OCT" on the Path; in tràigh mode the follower's
+  controls light up while it drives 1V/Oct. Knob values and the preset's lines are redrawn only when they change (the
+  30-a-second update is lighter than 0.1.0's).
+- Checks: a frozen copy of the 0.1.0 engine proves that with every new source Off the sound is unchanged, sample for
+  sample; tests for every new source and menu entry; the presets' levels on every build; CPU limits kept with every
+  modulation running (measured 2x 5.5%, 4x 9.5%, 8x 16.3%); Logic's tempo reaching the synced LFOs.
+
 ## 0.1.0 (milestone 1)
 
 First build.

@@ -9,12 +9,15 @@
 //      MIDI notes striking on their exact sample, the Strike button, the side chain as a MIDI-controlled effect, the
 //      latency Logic is told is the real one.
 //   5. The panel: every zoom size; "HASHIGO LPF" fits between its ornaments (measured, and in the drawn pixels, at five
-//      sizes); every text it draws fits and touches no other (also every knob value over its whole range and every
-//      menu entry); no two controls overlap; the dimming rules (the mode, controls that do nothing at the moment,
-//      milestone 2); the fixed artwork is a stored picture; the live update is much lighter than drawing the whole panel.
+//      sizes); every text it draws fits and touches no other (also every knob value over its whole range, every menu
+//      entry, and every preset's two lines); no two controls overlap; the dimming rules (the mode, controls that do
+//      nothing at the moment, the modulation sources only while something uses them); the fixed artwork is a stored
+//      picture; the live update is much lighter than drawing the whole panel.
 //   6. Heavy random automation of every control stays finite and bounded.
 //   7. CPU of the whole plugin layer (information).
-//   8. Presets: Init (milestone 1) keeps Pitch Snap, Scale, Key and Quality.
+//   8. Presets: Logic's list and the panel's are the same; each sets its controls and keeps Pitch Snap, Scale, Key and
+//      Quality; the chosen preset is saved with the project.
+//   9. Logic's tempo and bar reach the synced LFOs (a play head like Logic's).
 //
 // The build workflow runs it on every push and fails if any check fails. "--snapshot <folder>" writes pictures of the
 // panel; "--write-golden" writes the 0.1.0 control list (once, for the first build).
@@ -62,6 +65,13 @@ static juce::RangedAudioParameter* param (Proc& proc, const char* id)
 }
 
 // Runs the processor like Logic does: main input (mono or stereo), side chain (optional), stereo or mono output, MIDI.
+// A play head like Logic's: a tempo, playing or not, and the place in beats (moved on by the runner).
+struct FakePlayHead : public juce::AudioPlayHead
+{
+    juce::AudioPlayHead::PositionInfo info;
+    juce::Optional<juce::AudioPlayHead::PositionInfo> getPosition() const override { return info; }
+};
+
 struct Runner
 {
     Proc proc;
@@ -526,18 +536,33 @@ static void testPanel()
     // are dimmed
     {
         const int l = countLive ({ mode, in1Source, in1Level, in2Level, in3Level, cutoff, fine, resonance, keys, pitchSnap, pitchScale,
-                                   fmSource, level, mix, limit, quality, "zoom" });
-        CHECK (l == 17, "first load: every tràigh control that does something is live (%d of 17)", l);
+                                   fmSource, level, mix, limit, quality, octSource, "preset", "zoom" });
+        CHECK (l == 19, "first load: every tràigh control that does something is live, with the 1V/Oct menu and the Preset menu (%d of 19)", l);
         const int d = countLive ({ pitchKey, in2Source, in3Source, fmAmount, vcaRoute, bias, strikeBy, decay, sweep, velocity, strike,
                                    followFrom, followAttack, followRelease, threshold, toCv, cvSource, cvAmount, cvVca, cvCutoff,
                                    cvRes, cvDecay, lfo1Rate, lfo1Shape, lfo1Sync, lfo2Rate, lfo2Shape, lfo2Sync, envAttack,
-                                   envDecay, envSustain, envRelease, octSource, octDepth, "preset" });
-        CHECK (d == 0, "first load: Key (Scale Off), the In 2 and In 3 menus (level 0), FM Amount (source Off), the àradh row and the milestone 2 controls are dimmed (%d live)", d);
+                                   envDecay, envSustain, envRelease, octDepth });
+        CHECK (d == 0, "first load: Key (Scale Off), the In 2 and In 3 menus (level 0), FM Amount (source Off), the àradh row, the LFOs and Envelope (nothing uses them) and 1V/Oct Depth (Off) are dimmed (%d live)", d);
         setReal (param (proc, in2Level), 0.4f);
         setReal (param (proc, fmSource), (float) hl::FmNoteSine);
         setReal (param (proc, pitchScale), 3.0f);
         panel.refresh();
         CHECK (live (in2Source) && live (fmAmount) && live (pitchKey) && ! live (in3Source), "a level lights its menu; an FM source its Amount; a scale lights Key");
+        // the modulation sources light up while something uses them
+        setReal (param (proc, octSource), (float) hl::OctLfo1);
+        panel.refresh();
+        CHECK (live (lfo1Rate) && live (lfo1Shape) && live (lfo1Sync) && live (octDepth) && ! live (lfo2Rate) && ! live (envAttack),
+               "1V/Oct from LFO 1 lights LFO 1 and Depth (LFO 2 and the Envelope stay dimmed)");
+        setReal (param (proc, fmSource), (float) hl::FmEnv);
+        panel.refresh();
+        CHECK (live (envAttack) && live (envDecay) && live (envSustain) && live (envRelease) && live (fmAmount), "FM from the Envelope lights the Envelope");
+        setReal (param (proc, octSource), (float) hl::OctFollow);
+        panel.refresh();
+        CHECK (live (followAttack) && live (followRelease) && live (followFrom) && ! live (threshold) && ! live (toCv) && ! live (lfo1Rate),
+               "tràigh mode, 1V/Oct from the follower: the follower's own controls light up (Threshold and To CV stay dimmed)");
+        setReal (param (proc, octSource), (float) hl::OctOff);
+        setReal (param (proc, fmSource), (float) hl::FmNoteSine);
+        panel.refresh();
     }
     // àradh mode: the àradh row lights up (each part only while it does something); In 2, In 3 and FM dim
     {
@@ -565,6 +590,14 @@ static void testPanel()
         setReal (param (proc, cvCutoff), 1.0f);
         panel.refresh();
         CHECK (! live (toCv) && live (cvAmount), "the side chain as CV: the Gate/Follow toggle is dimmed");
+        setReal (param (proc, strikeBy), (float) hl::StrikeLfo2);
+        setReal (param (proc, cvSource), (float) hl::CvEnv);
+        panel.refresh();
+        CHECK (live (lfo2Rate) && live (lfo2Shape) && live (envAttack) && ! live (lfo1Rate) && live (cvAmount) && ! live (velocity),
+               "àradh mode: Strike by LFO 2 lights LFO 2; the Envelope as CV lights the Envelope");
+        setReal (param (proc, fmSource), (float) hl::FmLfo1);
+        panel.refresh();
+        CHECK (! live (lfo1Rate), "àradh mode: an LFO chosen only for FM (tràigh's) stays dimmed");
         // back to the first-load settings
         for (auto* p : allParams (proc)) p->setValueNotifyingHost (p->getDefaultValue());
         panel.refresh();
@@ -592,6 +625,17 @@ static void testPanel()
             }
         }
         CHECK (tooWide == 0, "every knob's value fits its room over its whole range (%d too wide; fullest %.0f%%)", tooWide, widest * 100.0f);
+        // the values are redrawn only when they change, in their own area: that area holds the widest one
+        int uncovered = 0;
+        for (const auto& k : HashigoPanel::knobInfo())
+        {
+            const bool big = k.r > 20.0f;
+            const auto f = font (big ? 10.0f : 9.5f, false, big ? 0.6f : 0.4f);
+            const float y = big ? k.y + k.r + 33.0f : k.y + k.r + 27.0f;
+            const juce::Rectangle<float> box (k.x - k.room * 0.5f, y - f.getAscent(), k.room, f.getHeight());
+            if (! HashigoPanel::valueArea (k).toFloat().contains (box) && ++uncovered < 5) std::printf ("  %s: its value's area does not hold it\n", k.id);
+        }
+        CHECK (uncovered == 0, "every knob's value is redrawn (when it changes) over all of its room (%d not)", uncovered);
     }
     // Every menu entry fits its pill
     {
@@ -642,6 +686,40 @@ static void testPanel()
         setReal (param (r.proc, cvRes), 1.0f);
         r.run (0.2, noiseIn (2, 0.5f));
         checkTexts (r.proc, "àradh Pre, following Pre, the side chain as CV");
+        // modulation: every source in use, long values
+        setReal (param (r.proc, cvSource), (float) hl::CvLfo1);
+        setReal (param (r.proc, strikeBy), (float) hl::StrikeLfo2);
+        setReal (param (r.proc, octSource), (float) hl::OctEnv);
+        setReal (param (r.proc, octDepth), -1.0f);
+        setReal (param (r.proc, lfo1Sync), 1.0f);
+        setReal (param (r.proc, lfo1Rate), 0.43f);
+        setReal (param (r.proc, lfo2Rate), 0.0f);
+        setReal (param (r.proc, envAttack), 1.0f);
+        setReal (param (r.proc, envDecay), 1.0f);
+        setReal (param (r.proc, envRelease), 0.97f);
+        r.run (0.2, noiseIn (2, 0.5f), 512, [] (long s, juce::MidiBuffer& m, int) { if (s == 0) m.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 127), 0); });
+        checkTexts (r.proc, "àradh, modulation: LFO 1 as CV (synced), LFO 2 striking, the Envelope on 1V/Oct");
+        setReal (param (r.proc, mode), 0.0f);
+        setReal (param (r.proc, keys), 1.0f);
+        setReal (param (r.proc, fmSource), (float) hl::FmEnv);
+        setReal (param (r.proc, octSource), (float) hl::OctFollow);
+        setReal (param (r.proc, in1Source), (float) hl::In1NoteSaw);
+        setReal (param (r.proc, in2Source), (float) hl::InNoise);
+        setReal (param (r.proc, in3Source), (float) hl::InNoteSaw);
+        r.run (0.2, noiseIn (2, 0.5f));
+        checkTexts (r.proc, "tràigh, modulation: FM from the Envelope, the follower on 1V/Oct with the notes, Note saw and Noise in");
+    }
+    // every preset: its two lines fit and touch nothing (in the state it makes)
+    {
+        int bad = failures;
+        for (int i = 0; i < hl::presets::kNumPresets; ++i)
+        {
+            Proc p;
+            p.setCurrentProgram (i);
+            const juce::String what = "preset " + juce::String (hl::presets::kInfo[i].name);
+            checkTexts (p, what.toRawUTF8());
+        }
+        CHECK (failures == bad, "every preset's panel draws with every text fitting (%d presets)", hl::presets::kNumPresets);
     }
 
     // Zoom menu
@@ -657,7 +735,56 @@ static void testPresets()
 {
     using namespace HlParams;
     Proc proc;
-    CHECK (proc.getNumPrograms() == 1 && proc.getProgramName (0) == "Init", "Logic's preset list: Init (the factory presets arrive in milestone 2)");
+    {
+        bool names = proc.getNumPrograms() == hl::presets::kNumPresets && proc.getProgramName (0) == "Init";
+        for (int i = 0; i < hl::presets::kNumPresets; ++i) names = names && proc.getProgramName (i) == hl::presets::kInfo[i].name;
+        CHECK (names, "Logic's preset list: %d presets, Init first", proc.getNumPrograms());
+    }
+    // each preset sets its controls (as the engine's list says) and keeps Pitch Snap, Scale, Key and Quality
+    {
+        int ok = 0;
+        for (int i = 0; i < hl::presets::kNumPresets; ++i)
+        {
+            Proc a;
+            setReal (param (a, pitchSnap), 1.0f);
+            setReal (param (a, pitchScale), 7.0f);
+            setReal (param (a, pitchKey), 2.0f);
+            setReal (param (a, quality), 2.0f);
+            a.setCurrentProgram (i);
+            const auto now = a.readParams();
+            hl::Params keep;
+            keep.snap = 1; keep.scale = 7; keep.key = 2; keep.quality = 2;
+            const auto want = hl::presets::presetParams (i, keep);
+            const bool same = now.snap == 1 && now.scale == 7 && now.key == 2 && now.quality == 2 && now.mode == want.mode
+                           && std::fabs (now.cutoff - want.cutoff) < 1e-5f && std::fabs (now.level - want.level) < 1e-5f
+                           && now.in1Source == want.in1Source && now.fmSource == want.fmSource && now.strikeBy == want.strikeBy
+                           && now.cvSource == want.cvSource && now.octSource == want.octSource && std::fabs (now.octDepth - want.octDepth) < 1e-5f
+                           && now.lfoSync[0] == want.lfoSync[0] && std::fabs (now.lfoRate[1] - want.lfoRate[1]) < 1e-5f
+                           && std::fabs (now.envSustain - want.envSustain) < 1e-5f && a.getCurrentProgram() == i;
+            if (same) ++ok; else std::printf ("  preset %d (%s) is not set as listed\n", i, hl::presets::kInfo[i].name);
+        }
+        CHECK (ok == hl::presets::kNumPresets, "every preset sets its controls and keeps Pitch Snap, Scale, Key and Quality (%d of %d)", ok, hl::presets::kNumPresets);
+    }
+    // the panel's Preset menu: the same list, and choosing from it sets the preset; the choice is saved with the project
+    {
+        Proc a;
+        std::unique_ptr<juce::AudioProcessorEditor> edBase (a.createEditor());
+        auto* ed = dynamic_cast<HashigoAudioProcessorEditor*> (edBase.get());
+        HlMenu* menu = nullptr;
+        if (ed != nullptr) for (auto* m : ed->getPanel().getMenus()) if (m->getComponentID() == "preset") menu = m;
+        CHECK (menu != nullptr && menu->getNumItems() == hl::presets::kNumPresets, "the panel's Preset menu has every preset");
+        if (menu != nullptr)
+        {
+            menu->setSelectedId (5, juce::sendNotificationSync);
+            CHECK (a.getCurrentProgram() == 4 && a.readParams().strikeBy == hl::StrikeNotes && a.readParams().mode == hl::ModeAradh,
+                   "choosing West Coast Synth Voice on the panel sets it (%d)", a.getCurrentProgram());
+        }
+        juce::MemoryBlock block;
+        a.getStateInformation (block);
+        Proc b;
+        b.setStateInformation (block.getData(), (int) block.getSize());
+        CHECK (b.getCurrentProgram() == 4, "the chosen preset is saved with the project (%d)", b.getCurrentProgram());
+    }
     setReal (param (proc, pitchSnap), 2.0f);
     setReal (param (proc, pitchScale), 19.0f);
     setReal (param (proc, pitchKey), 4.0f);
@@ -757,6 +884,36 @@ static void testCpu()
     CHECK (pct < 20.0, "plugin CPU %.2f%%", pct);
 }
 
+// ------------------------------------------------------------------------------------------------ 9. Logic's tempo and bar
+
+static void testTransport()
+{
+    // Struck Eighths: LFO 1 synced to eighth notes strikes; at 120 bpm from the bar's start, 1.9 s holds 7 strikes, on
+    // the eighths (the sound starts there, after the latency)
+    Runner r (48000.0);
+    FakePlayHead head;
+    head.info.setBpm (120.0);
+    head.info.setIsPlaying (true);
+    head.info.setPpqPosition (0.0);
+    r.proc.setPlayHead (&head);
+    r.proc.setCurrentProgram (13);
+    r.run (1.9, tone (48000.0, 200.0, 0.3f), 480, {}, false, [&] (long done) { head.info.setPpqPosition ((double) done / 48000.0 * 2.0); });
+    CHECK (r.proc.getEngine().strikeCount() == 7, "Logic's tempo reaches the synced LFO: Struck Eighths at 120 bpm strikes %d times in 1.9 s (7)", r.proc.getEngine().strikeCount());
+    // and at 90 bpm, 1.9 s holds 5 (every 0.333 s)
+    Runner q (48000.0);
+    FakePlayHead h2;
+    h2.info.setBpm (90.0);
+    h2.info.setIsPlaying (true);
+    h2.info.setPpqPosition (0.0);
+    q.proc.setPlayHead (&h2);
+    q.proc.setCurrentProgram (13);
+    q.run (1.9, tone (48000.0, 200.0, 0.3f), 480, {}, false, [&] (long done) { h2.info.setPpqPosition ((double) done / 48000.0 * 1.5); });
+    CHECK (q.proc.getEngine().strikeCount() == 5, "at 90 bpm: %d strikes in 1.9 s (5)", q.proc.getEngine().strikeCount());
+    std::printf ("transport: Struck Eighths strikes %d times at 120 bpm and %d at 90 bpm in 1.9 s\n", r.proc.getEngine().strikeCount(), q.proc.getEngine().strikeCount());
+    r.proc.setPlayHead (nullptr);
+    q.proc.setPlayHead (nullptr);
+}
+
 // ------------------------------------------------------------------------------------------------ pictures of the panel
 
 static void writeSnapshots (const juce::File& dir)
@@ -808,6 +965,24 @@ static void writeSnapshots (const juce::File& dir)
         r.run (0.5, noiseIn (8, 0.4f));
         shoot (r.proc, "panel-aradh-pre-gate-100.png");
     }
+    {
+        Runner r (48000.0);
+        r.proc.setCurrentProgram (9);           // Bar Sweep: LFO 1 on 1V/Oct
+        r.run (1.3, noiseIn (8, 0.4f));
+        shoot (r.proc, "panel-preset-bar-sweep-100.png");
+    }
+    {
+        Runner r (48000.0);
+        r.proc.setCurrentProgram (1);           // East Coast Synth Voice: the Envelope into the CV, a note held
+        r.run (0.6, {}, 512, [] (long s, juce::MidiBuffer& m, int) { if (s == 0) m.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 110), 0); });
+        shoot (r.proc, "panel-preset-east-coast-voice-100.png");
+    }
+    {
+        Runner r (48000.0);
+        r.proc.setCurrentProgram (11);          // Auto Wah: the follower on 1V/Oct in tràigh mode
+        r.run (0.8, noiseIn (8, 0.4f));
+        shoot (r.proc, "panel-preset-auto-wah-100.png");
+    }
 }
 
 int main (int argc, char** argv)
@@ -835,6 +1010,7 @@ int main (int argc, char** argv)
     testDrawingCost();
     testAutomation();
     testPresets();
+    testTransport();
     testCpu();
 
     std::printf ("plugin checks: %d checks, %d failed\n", checks, failures);

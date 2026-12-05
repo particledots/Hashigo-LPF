@@ -134,6 +134,19 @@ void HashigoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 {
     juce::ScopedNoDenormals noDenormals;
     engine.setParams (readParams());
+    {
+        // Logic's tempo and bar, for the synced LFOs
+        double bpm = 120.0, ppq = -1.0;
+        bool playing = false;
+        if (auto* ph = getPlayHead())
+            if (const auto pos = ph->getPosition())
+            {
+                bpm = pos->getBpm().orFallback (120.0);
+                playing = pos->getIsPlaying();
+                if (const auto q = pos->getPpqPosition()) ppq = *q;
+            }
+        engine.setTransport (bpm, playing, ppq);
+    }
 
     const int n = buffer.getNumSamples();
     auto out = getBusBuffer (buffer, false, 0);

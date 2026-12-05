@@ -2,8 +2,8 @@
 //
 // IMPORTANT: these ids, their order, ranges and menu lists were fixed in the first build (0.1.0, milestone 1) and must
 // never change. Saved projects and automation refer to them. The milestone 2 controls (modulation, and the Noise and
-// Note saw entries of the input menus) are already here (stored, and shown dimmed on the panel) so nothing has to be
-// added in between. If something must be added one day, add it at the END with ParameterID version 2.
+// Note saw entries of the input menus) were already here in 0.1.0 (stored, shown dimmed) and work from 0.2.0, so nothing
+// had to be added in between. If something must be added one day, add it at the END with ParameterID version 2.
 //
 // Not controls: Zoom (saved with the project), the Preset menu (Logic's own preset list).
 

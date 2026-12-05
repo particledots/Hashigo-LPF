@@ -1,15 +1,24 @@
 // Hashigo LPF engine self-test. Plain C++, no plugin code, no Logic: the build workflow runs it on every push and fails if
 // any check fails. Every measurement is made on the sound the engine produces. The numbers promised in the plan (ring
-// times, where self-oscillation starts, how closely it stays in tune, the Strike times) are checked here.
+// times, where self-oscillation starts, how closely it stays in tune, the Strike times) are checked here; from 0.2.0 also
+// the modulation, Noise and Note saw, the presets' levels, and a sample-for-sample comparison with a frozen copy of the
+// 0.1.0 engine.
+//
+// "--match" prints the Level each preset would need to be level matched (used once, to fill in Presets.h).
 
 #include <hashigo/Engine.h>
+#include <hashigo/Presets.h>
+#include "frozen_0_1_0/Engine.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <functional>
 #include <memory>
 #include <random>
+#include <string>
 #include <vector>
 
 using namespace hl;
@@ -717,6 +726,9 @@ static Params randomParams (std::mt19937& g)
     p.followFrom = pick (2); p.followAttack = u (g); p.followRelease = u (g); p.threshold = -60.0f * u (g); p.toCv = pick (kNumToCv);
     p.cvSource = pick (kNumCvSources); p.cvAmount = -1.0f + 2.0f * u (g);
     p.cvVca = pick (2) == 1; p.cvCutoff = pick (2) == 1; p.cvRes = pick (2) == 1; p.cvDecay = pick (2) == 1;
+    for (int k = 0; k < 2; ++k) { p.lfoRate[k] = u (g); p.lfoShape[k] = pick (kNumShapes); p.lfoSync[k] = pick (2) == 1; }
+    p.envAttack = u (g); p.envDecay = u (g); p.envSustain = u (g); p.envRelease = u (g);
+    p.octSource = pick (kNumOctSources); p.octDepth = -1.0f + 2.0f * u (g);
     return p;
 }
 
@@ -868,6 +880,645 @@ static void testFirstLoad()
     std::printf ("first load: pink noise at %.1f dB RMS comes out %.1f dB louder/quieter, 9 kHz %.1f dB\n", inDb, rel, hi);
 }
 
+// ------------------------------------------------------------------------------------------------ 9. 0.2.0 against 0.1.0
+
+// A frozen copy of the 0.1.0 engine gets the same settings, notes and audio: with every new source Off (no LFO, Envelope
+// or new Note sine entry in the FM, Strike by and CV menus, 1V/Oct Off, no Noise or Note saw in the mixer) the sound is
+// the same, sample for sample. The modulation knobs themselves are anywhere.
+static hl010::Params toFrozen (const Params& p)
+{
+    hl010::Params f;
+    f.mode = p.mode;
+    f.in1Source = p.in1Source; f.in1Level = p.in1Level; f.in2Source = p.in2Source; f.in2Level = p.in2Level;
+    f.in3Source = p.in3Source; f.in3Level = p.in3Level;
+    f.cutoff = p.cutoff; f.fine = p.fine; f.resonance = p.resonance; f.keys = p.keys;
+    f.snap = p.snap; f.scale = p.scale; f.key = p.key;
+    f.fmSource = p.fmSource; f.fmAmount = p.fmAmount;
+    f.level = p.level; f.mix = p.mix; f.limit = p.limit; f.quality = p.quality;
+    f.vcaRoute = p.vcaRoute; f.bias = p.bias;
+    f.strikeBy = p.strikeBy; f.decay = p.decay; f.sweep = p.sweep; f.velocity = p.velocity; f.strike = p.strike;
+    f.followFrom = p.followFrom; f.followAttack = p.followAttack; f.followRelease = p.followRelease;
+    f.threshold = p.threshold; f.toCv = p.toCv;
+    f.cvSource = p.cvSource; f.cvAmount = p.cvAmount;
+    f.cvVca = p.cvVca; f.cvCutoff = p.cvCutoff; f.cvRes = p.cvRes; f.cvDecay = p.cvDecay;
+    for (int k = 0; k < 2; ++k) { f.lfoRate[k] = p.lfoRate[k]; f.lfoShape[k] = p.lfoShape[k]; f.lfoSync[k] = p.lfoSync[k]; }
+    f.envAttack = p.envAttack; f.envDecay = p.envDecay; f.envSustain = p.envSustain; f.envRelease = p.envRelease;
+    f.octSource = p.octSource; f.octDepth = p.octDepth;
+    return f;
+}
+
+static void testFrozen()
+{
+    double worst = 0.0;
+    long samples = 0;
+    int runs = 0;
+    for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
+        for (int variant = 0; variant < 5; ++variant)
+        {
+            std::mt19937 g (500u + (unsigned) sr + (unsigned) variant * 7u);
+            auto randomOff = [&] ()
+            {
+                if (variant == 0) { Params d; return d; }                     // the first-load settings
+                Params q = randomParams (g);
+                std::uniform_int_distribution<int> two (0, 1), three (0, 2);
+                // every new source Off; the 0.1.0 entries anywhere
+                q.in1Source = two (g); q.in2Source = two (g); q.in3Source = two (g);
+                q.fmSource = three (g);                                        // Off, Note sine, Side chain
+                q.strikeBy = three (g);                                        // Notes, Gate, Notes or Gate
+                q.cvSource = two (g);                                          // Normal, Side chain
+                q.octSource = OctOff;
+                if (variant == 4) { q.mode = ModeAradh; q.resonance = 0.97f; } // àradh, singing, struck
+                return q;
+            };
+            Params p = randomOff();
+            Engine now;
+            hl010::Engine old;
+            now.setParams (p); old.setParams (toFrozen (p));
+            now.prepare (sr, 4096); old.prepare (sr, 4096);
+            auto in = noise (40u + (unsigned) variant, 0.5f);
+            auto side = noise (90u + (unsigned) variant, 0.4f);
+            std::uniform_real_distribution<float> u (0.0f, 1.0f);
+            std::vector<float> il (4096), ir (4096), sl (4096), srr (4096), al (4096), ar (4096), bl (4096), br (4096);
+            const long total = (long) (2.5 * sr);
+            long done = 0;
+            int blk = 0;
+            while (done < total)
+            {
+                const int n = (int) std::min<long> (variant == 3 ? 1 + (int) (u (g) * 700.0f) : 512, total - done);
+                for (int i = 0; i < n; ++i)
+                {
+                    float a, b, c, d, e2, f2;
+                    in (done + i, a, b, e2, f2); side (done + i, c, d, e2, f2);
+                    const bool silentTrack = variant == 2 && done > (long) (0.3 * sr);   // the side chain takes over
+                    il[(size_t) i] = silentTrack ? 0.0f : a; ir[(size_t) i] = silentTrack ? 0.0f : b;
+                    if ((done + i) % 9000 < 40) il[(size_t) i] = ir[(size_t) i] = 0.9f;  // sharp hits for the gate
+                    sl[(size_t) i] = c; srr[(size_t) i] = d;
+                }
+                if (blk % 3 == 0) { const int note = 30 + (int) (u (g) * 60.0f); const float v = u (g); now.noteOn (note, v); old.noteOn (note, v); }
+                if (blk % 5 == 1) { const int note = 30 + (int) (u (g) * 60.0f); now.noteOff (note); old.noteOff (note); }
+                if (blk % 23 == 7) { now.allNotesOff(); old.allNotesOff(); }
+                if (variant >= 1 && blk % 4 == 0) { p = randomOff(); now.setParams (p); old.setParams (toFrozen (p)); }
+                now.setTransport (100.0 + 40.0 * u (g), u (g) > 0.5f, (double) done / sr * 2.0);
+                const bool mono = variant == 1 && blk % 2 == 0;
+                const bool withSide = variant >= 2;
+                now.process (il.data(), mono ? nullptr : ir.data(), withSide ? sl.data() : nullptr, withSide ? srr.data() : nullptr, al.data(), ar.data(), n);
+                old.process (il.data(), mono ? nullptr : ir.data(), withSide ? sl.data() : nullptr, withSide ? srr.data() : nullptr, bl.data(), br.data(), n);
+                for (int i = 0; i < n; ++i)
+                    worst = std::max (worst, (double) std::max (std::fabs (al[(size_t) i] - bl[(size_t) i]), std::fabs (ar[(size_t) i] - br[(size_t) i])));
+                done += n;
+                samples += n;
+                ++blk;
+            }
+            ++runs;
+        }
+    CHECK (worst == 0.0, "every new source Off: the same sound as the frozen 0.1.0 engine, sample for sample (%d runs, %ld samples; largest difference %.3g)",
+           runs, samples, worst);
+    std::printf ("new sources Off against the frozen 0.1.0 engine: %d runs, %ld samples, largest difference %.3g\n", runs, samples, worst);
+}
+
+// ------------------------------------------------------------------------------------------------ 10. modulation
+
+// Runs an engine in short blocks, calling probe (the time in seconds) after each.
+static void probeRun (Engine& e, double sr, double seconds, const Src& src, int block, const std::function<void (double)>& probe,
+                      const std::vector<Note>& notes = {}, const std::function<void (long)>& before = {}, bool sideChain = false)
+{
+    Out o;
+    run (e, sr, seconds, src, o, block, notes, [&] (long pos) { if (before) before (pos); if (pos > 0) probe ((double) pos / sr); }, sideChain);
+}
+
+// rising zero crossings of a probed signal -> its frequency
+static double probedHz (const std::vector<std::pair<double, float>>& v)
+{
+    double first = -1.0, last = -1.0;
+    int n = 0;
+    for (size_t i = 1; i < v.size(); ++i)
+        if (v[i - 1].second < 0.0f && v[i].second >= 0.0f)
+        {
+            const double t = v[i - 1].first + (v[i].first - v[i - 1].first) * (double) (-v[i - 1].second) / (double) (v[i].second - v[i - 1].second);
+            if (first < 0.0) first = t;
+            last = t;
+            ++n;
+        }
+    return n > 1 ? (double) (n - 1) / (last - first) : 0.0;
+}
+
+static void testLfos()
+{
+    const double sr = 48000.0;
+    // free rates: 0.5 Hz and 10 Hz, every shape keeps the rate; the extremes of the knob
+    {
+        double worst = 0.0;
+        for (float hz : { 0.5f, 10.0f })
+            for (int shape : { (int) ShapeSine, (int) ShapeTriangle, (int) ShapeSawUp, (int) ShapeSquare })
+            {
+                Params p = plain();
+                p.lfoRate[0] = presets::rateKnob (hz);
+                p.lfoShape[0] = shape;
+                std::unique_ptr<Engine> e (make (p, sr));
+                std::vector<std::pair<double, float>> v;
+                probeRun (*e, sr, hz < 1.0f ? 9.0 : 2.0, {}, 16, [&] (double t) { v.push_back ({ t, e->lfoNow (0) }); });
+                const double f = probedHz (v);
+                worst = std::max (worst, std::fabs (f / hz - 1.0));
+            }
+        CHECK (worst < 0.01, "LFO free rates 0.5 Hz and 10 Hz, sine, triangle, saw and square: within 1%% (worst %.2f%%)", worst * 100.0);
+        CHECK (std::fabs (lfoHz (0.0f) - 0.01f) < 1e-6f && std::fabs (lfoHz (1.0f) - 20.0f) < 1e-3f, "LFO rate knob: 0.01 Hz to 20 Hz");
+        std::printf ("LFO: free rates within %.2f%% (0.5 Hz and 10 Hz, four shapes)\n", worst * 100.0);
+    }
+    // the shapes: band-limited (no step bigger than 2%% of the swing per sample at 48 kHz, even the square at 20 Hz) and
+    // full size
+    {
+        double worstStep = 0.0, smallest = 10.0;
+        for (int shape = 0; shape < kNumShapes; ++shape)
+        {
+            Params p = plain();
+            p.lfoRate[1] = 1.0f;          // 20 Hz
+            p.lfoShape[1] = shape;
+            std::unique_ptr<Engine> e (make (p, sr));
+            float prev = 0.0f, lo = 1.0f, hi = -1.0f;
+            bool first = true;
+            probeRun (*e, sr, 2.0, {}, 1, [&] (double t)
+            {
+                const float v = e->lfoNow (1);
+                if (! first && t > 0.1) worstStep = std::max (worstStep, (double) std::fabs (v - prev));
+                if (t > 0.1) { lo = std::min (lo, v); hi = std::max (hi, v); }
+                prev = v; first = false;
+            });
+            if (shape != ShapeRandomSteps && shape != ShapeRandomSmooth) smallest = std::min (smallest, (double) (hi - lo));
+        }
+        CHECK (worstStep < 0.04, "LFO shapes band-limited: the largest step between two samples is %.4f (of a swing of 2)", worstStep);
+        CHECK (smallest > 1.6, "LFO shapes keep their size at 20 Hz (smallest swing %.2f of 2)", smallest);
+        std::printf ("LFO: seven shapes at 20 Hz, largest step per sample %.4f, smallest swing %.2f\n", worstStep, smallest);
+    }
+    // sync: 1/4 at 120 bpm while Logic plays from beat 0.3: LFO 1 strikes (àradh) on every beat, on the beat
+    {
+        Params p = aradhPlain();
+        p.lfoSync[0] = true;
+        p.lfoRate[0] = presets::divisionKnob (7);       // 1/4
+        p.strikeBy = StrikeLfo1;
+        std::unique_ptr<Engine> e (make (p, sr));
+        std::vector<double> at;
+        int last = 0;
+        probeRun (*e, sr, 2.0, {}, 16, [&] (double t) { if (e->strikeCount() != last) { last = e->strikeCount(); at.push_back (t); } },
+                  {}, [&] (long pos) { e->setTransport (120.0, true, 0.3 + (double) pos / sr * 2.0); });
+        double worst = 0.0;
+        for (size_t i = 0; i < at.size(); ++i) worst = std::max (worst, std::fabs (at[i] - (0.35 + 0.5 * (double) i)));
+        CHECK (at.size() == 4 && worst < 0.001, "LFO 1 synced to 1/4 at 120 bpm: strikes on the beats (%zu strikes, worst %.2f ms off)", at.size(), worst * 1000.0);
+        // stopped: it runs on at the tempo (100 bpm, 1/8: 3.33 Hz)
+        Params q = plain();
+        q.lfoSync[1] = true;
+        q.lfoRate[1] = presets::divisionKnob (10);      // 1/8
+        std::unique_ptr<Engine> e2 (make (q, sr));
+        std::vector<std::pair<double, float>> v;
+        probeRun (*e2, sr, 3.0, {}, 16, [&] (double t) { v.push_back ({ t, e2->lfoNow (1) }); }, {}, [&] (long) { e2->setTransport (100.0, false, -1.0); });
+        const double f = probedHz (v);
+        CHECK (std::fabs (f / (100.0 / 60.0 * 2.0) - 1.0) < 0.01, "LFO 2 synced to 1/8 while stopped at 100 bpm: %.3f Hz (3.333)", f);
+        std::printf ("LFO sync: 1/4 at 120 bpm strikes on the beat (%zu strikes, worst %.2f ms); 1/8 stopped at 100 bpm %.3f Hz\n", at.size(), worst * 1000.0, f);
+    }
+}
+
+static void testEnvelope()
+{
+    const double sr = 48000.0;
+    Params p = plain();
+    p.envAttack = presets::envAttackKnob (100.0f);
+    p.envDecay = presets::envTimeKnob (200.0f);
+    p.envSustain = 0.5f;
+    p.envRelease = presets::envTimeKnob (300.0f);
+    std::unique_ptr<Engine> e (make (p, sr));
+    std::vector<std::pair<double, float>> v;
+    probeRun (*e, sr, 1.8, {}, 16, [&] (double t) { v.push_back ({ t, e->envNow() }); }, { { (long) (0.1 * sr), 60, 1.0f, true }, { (long) (1.0 * sr), 60, 0.0f, false } });
+    const double lat = (double) e->latencySamples() / sr;
+    double top = -1.0, decayed = -1.0, released = -1.0;
+    float sus = 0.0f;
+    for (const auto& [t, x] : v)
+    {
+        if (top < 0.0 && x >= 0.999f) top = t - 0.1;
+        if (top > 0.0 && decayed < 0.0 && x <= 0.5f + 0.005f) decayed = t - 0.1 - top;
+        if (t > 0.85 && t < 0.95) sus = x;
+        if (t > 1.0 && released < 0.0 && x <= 0.005f) released = t - 1.0;
+    }
+    CHECK (std::fabs (top - 0.1) < 0.008, "Envelope: Attack 100 ms reaches the top in %.1f ms", top * 1000.0);
+    CHECK (std::fabs (decayed - 0.2) < 0.015, "Envelope: Decay 200 ms goes 99%% of the way to Sustain in %.0f ms", decayed * 1000.0);
+    CHECK (std::fabs (sus - 0.5f) < 0.002f, "Envelope: Sustain 50%% holds at %.3f", sus);
+    CHECK (std::fabs (released - 0.3) < 0.02, "Envelope: Release 300 ms falls 99%% of the way in %.0f ms", released * 1000.0);
+    std::printf ("Envelope: attack %.1f ms, decay %.0f ms, sustain %.3f, release %.0f ms (stated 100, 200, 0.5, 300; notes land %.2f ms late with the sound)\n",
+                 top * 1000.0, decayed * 1000.0, sus, released * 1000.0, lat * 1000.0);
+}
+
+static void testOctInput()
+{
+    const double sr = 48000.0;
+    auto offsetWith = [&] (Params p, const Src& src, double secs, bool side, const std::vector<Note>& notes = {})
+    {
+        std::unique_ptr<Engine> e (make (p, sr));
+        Out o;
+        run (*e, sr, secs, src, o, 64, notes, {}, side);
+        return std::log2 (e->cutoffNow() / Engine::targetHz (p.cutoff, p.fine, p.keys, 60, 0, 0, 0));
+    };
+    // the Envelope at the top (Sustain 100%), Depth +100% and -50%: +4 and -2 octaves
+    Params p = plain();
+    p.cutoff = cutoffKnobFor (400.0f);
+    p.envSustain = 1.0f;
+    p.octSource = OctEnv;
+    p.octDepth = 1.0f;
+    const double up = offsetWith (p, {}, 0.5, false, { { 100, 60, 1.0f, true } });
+    p.octDepth = -0.5f;
+    const double down = offsetWith (p, {}, 0.5, false, { { 100, 60, 1.0f, true } });
+    CHECK (std::fabs (up - 4.0) < 0.02 && std::fabs (down + 2.0) < 0.02, "1V/Oct from the Envelope: Depth +100%% moves the cutoff %+.3f octaves, -50%% %+.3f", up, down);
+    // the side chain (0.25 held), the follower, LFO 1
+    Params s = plain();
+    s.cutoff = cutoffKnobFor (400.0f);
+    s.octSource = OctSide;
+    s.octDepth = 0.5f;
+    const double sc = offsetWith (s, [] (long, float& l, float& r, float& a, float& b) { l = r = 0.0f; a = b = 0.25f; }, 0.3, true);
+    CHECK (std::fabs (sc - 0.5) < 0.02, "1V/Oct from the side chain: 0.25 at Depth 50%% is %+.3f octaves (+0.5)", sc);
+    Params f = plain();
+    f.cutoff = cutoffKnobFor (400.0f);
+    f.followFrom = FollowPre;
+    f.octSource = OctFollow;
+    f.octDepth = 1.0f;
+    {
+        std::unique_ptr<Engine> e (make (f, sr));
+        Out o;
+        run (*e, sr, 0.5, sine (sr, 300.0, 0.5f), o, 64);
+        const double oct = std::log2 (e->cutoffNow() / 400.0);
+        const double want = 4.0 * std::min (1.0, (double) e->followVolts() / 8.0);
+        CHECK (oct > 1.0 && std::fabs (oct - want) < 0.05, "1V/Oct from the follower (tràigh mode): %.2f octaves for %.2f V (want %.2f)", oct, e->followVolts(), want);
+        std::printf ("1V/Oct: Envelope %+.3f / %+.3f octaves, side chain %+.3f, follower %+.2f octaves at %.2f V\n", up, down, sc, oct, e->followVolts());
+    }
+    Params l = plain();
+    l.cutoff = cutoffKnobFor (400.0f);
+    l.lfoShape[0] = ShapeSquare;
+    l.lfoRate[0] = presets::rateKnob (1.0f);
+    l.octSource = OctLfo1;
+    l.octDepth = 0.25f;
+    double lo = 99.0, hi = -99.0;
+    {
+        std::unique_ptr<Engine> e (make (l, sr));
+        probeRun (*e, sr, 3.0, {}, 64, [&] (double t) { if (t > 1.0) { const double o = std::log2 (e->cutoffNow() / 400.0); lo = std::min (lo, o); hi = std::max (hi, o); } });
+        CHECK (std::fabs (hi - 1.0) < 0.03 && std::fabs (lo + 1.0) < 0.03, "1V/Oct from LFO 1 (square) at 25%%: the cutoff swings %+.2f to %+.2f octaves", lo, hi);
+    }
+    // the note sine at audio rate: sidebands on a singing ladder (and none with the input Off)
+    {
+        Params n = plain();
+        n.in1Level = 0.0f;
+        n.resonance = 1.0f;
+        n.cutoff = cutoffKnobFor (1000.0f);
+        n.octSource = OctNoteSine;
+        n.octDepth = 0.03f;
+        auto band = [&] (const Params& q)
+        {
+            std::unique_ptr<Engine> e (make (q, sr));
+            Out o;
+            run (*e, sr, 2.0, {}, o);
+            return db (amplitudeAt (o.l, 48000, 96000, 1000.0 + 261.63, sr) / amplitudeAt (o.l, 48000, 96000, 1000.0, sr));
+        };
+        const double on = band (n);
+        n.octSource = OctOff;
+        const double off = band (n);
+        CHECK (on > -30.0 && off < -60.0, "1V/Oct from the note sine (audio rate): sidebands %.1f dB (Off: %.1f dB)", on, off);
+        std::printf ("1V/Oct: LFO square swings %+.2f .. %+.2f octaves; note sine sidebands %.1f dB\n", lo, hi, on);
+    }
+}
+
+static void testNewMenuEntries()
+{
+    const double sr = 48000.0;
+    // FM from the Envelope: a singing ladder at 500 Hz goes up to 1 kHz with Sustain 100% and Amount 100%
+    {
+        Params p = plain();
+        p.in1Level = 0.0f;
+        p.resonance = 1.0f;
+        p.cutoff = cutoffKnobFor (500.0f);
+        p.keys = 0.0f;
+        p.envSustain = 1.0f;
+        p.fmSource = FmEnv;
+        p.fmAmount = 1.0f;
+        std::unique_ptr<Engine> e (make (p, sr));
+        Out o;
+        run (*e, sr, 2.0, {}, o, 256, { { 24000, 60, 1.0f, true } });
+        const double before = frequencyOf (o.l, 12000, 23000, sr), after = frequencyOf (o.l, 72000, 96000, sr);
+        CHECK (std::fabs (before / 500.0 - 1.0) < 0.01 && std::fabs (after / 1000.0 - 1.0) < 0.01,
+               "FM from the Envelope: the sine moves from %.1f Hz to %.1f Hz (500, then 1000 at full)", before, after);
+        // FM from LFO 1: the pitch moves
+        p.fmSource = FmLfo1;
+        p.fmAmount = 0.5f;
+        p.lfoRate[0] = presets::rateKnob (2.0f);
+        std::unique_ptr<Engine> e2 (make (p, sr));
+        Out o2;
+        run (*e2, sr, 2.0, {}, o2);
+        double lo = 1e9, hi = 0.0;
+        for (size_t a = 48000; a + 2400 < o2.l.size(); a += 2400) { const double f = frequencyOf (o2.l, a, a + 2400, sr); lo = std::min (lo, f); hi = std::max (hi, f); }
+        CHECK (lo < 330.0 && hi > 680.0, "FM from LFO 1 at 50%%: the sine sweeps %.0f to %.0f Hz (about 250 to 750)", lo, hi);
+        std::printf ("FM: Envelope moves the sine %.1f -> %.1f Hz; LFO 1 at 50%% sweeps %.0f .. %.0f Hz\n", before, after, lo, hi);
+    }
+    // the CV's new sources (àradh): Envelope to Cutoff (8 V at the top: +4 octaves), LFO 1 (+-5 V: +-2.5 octaves), the note
+    // sine (+-5 V at the note's pitch)
+    {
+        Params p = aradhPlain();
+        p.bias = 0.5f;
+        p.cutoff = cutoffKnobFor (300.0f);
+        p.cvAmount = 1.0f;
+        p.cvCutoff = true;
+        p.cvSource = CvEnv;
+        p.envSustain = 1.0f;
+        std::unique_ptr<Engine> e (make (p, sr));
+        Out o;
+        run (*e, sr, 0.5, {}, o, 64, { { 100, 60, 1.0f, true } });
+        const double env = std::log2 (e->cutoffNow() / 300.0);
+        p.cvSource = CvLfo1;
+        p.lfoShape[0] = ShapeSquare;
+        p.lfoRate[0] = presets::rateKnob (1.0f);
+        std::unique_ptr<Engine> e2 (make (p, sr));
+        double lo = 99.0, hi = -99.0;
+        probeRun (*e2, sr, 3.0, {}, 64, [&] (double t) { if (t > 1.0) { const double o2 = std::log2 (e2->cutoffNow() / 300.0); lo = std::min (lo, o2); hi = std::max (hi, o2); } });
+        p.cvSource = CvNoteSine;
+        std::unique_ptr<Engine> e3 (make (p, sr));
+        float vmax = 0.0f;
+        probeRun (*e3, sr, 0.5, {}, 7, [&] (double) { vmax = std::max (vmax, std::fabs (e3->cvVolts())); });
+        CHECK (std::fabs (env - 4.0) < 0.03, "CV from the Envelope: 8 V at the top moves the cutoff %+.3f octaves (+4)", env);
+        CHECK (std::fabs (hi - 2.5) < 0.05 && std::fabs (lo + 2.5) < 0.05, "CV from LFO 1 (square): %+.2f to %+.2f octaves (+-2.5)", lo, hi);
+        CHECK (vmax > 4.8f && vmax <= 5.001f, "CV from the note sine: +-5 V (peak %.2f V)", vmax);
+        std::printf ("CV: Envelope %+.3f octaves; LFO 1 %+.2f .. %+.2f octaves; note sine peak %.2f V\n", env, lo, hi, vmax);
+    }
+    // Strike by LFO 2 (free, 4 Hz): one strike per cycle; tràigh mode ignores it
+    {
+        Params p = aradhPlain();
+        p.strikeBy = StrikeLfo2;
+        p.lfoRate[1] = presets::rateKnob (4.0f);
+        std::unique_ptr<Engine> e (make (p, sr));
+        Out o;
+        run (*e, sr, 2.1, {}, o);
+        CHECK (e->strikeCount() == 8, "Strike by LFO 2 at 4 Hz: %d strikes in 2.1 s (8)", e->strikeCount());
+        p.mode = ModeTraigh;
+        std::unique_ptr<Engine> t (make (p, sr));
+        run (*t, sr, 1.0, {}, o);
+        CHECK (t->strikeCount() == 0, "tràigh mode: LFO strikes ignored");
+        std::printf ("strike by LFO 2 at 4 Hz: %d strikes in 2.1 s\n", e->strikeCount());
+    }
+    // changing the menus while playing: no clicks (against the same modulation held still)
+    {
+        auto sharpest = [&] (bool flip)
+        {
+            Params p = plain();
+            p.resonance = 0.4f;
+            p.cutoff = cutoffKnobFor (1500.0f);
+            p.octDepth = 0.3f;
+            p.octSource = OctLfo1;
+            p.fmAmount = 0.5f;
+            p.fmSource = FmLfo2;
+            p.cvAmount = 0.4f;
+            p.cvCutoff = true;
+            p.cvSource = CvLfo1;
+            p.lfoRate[0] = presets::rateKnob (0.3f);
+            p.lfoRate[1] = presets::rateKnob (0.2f);
+            p.lfoShape[1] = ShapeTriangle;
+            p.envSustain = 0.8f;
+            Engine e;
+            e.setParams (p);
+            e.prepare (sr, 512);
+            Out o;
+            int step = 0;
+            run (e, sr, 4.0, sine (sr, 80.0, 0.3f), o, 256, { { 100, 60, 1.0f, true } }, [&] (long i)
+            {
+                if (! flip || i < 24000 || (i / 256) % 12 != 0) return;
+                ++step;
+                switch (step % 6)
+                {
+                    case 0: p.octSource = (p.octSource % (kNumOctSources - 2)) + 1; break;   // LFO 1, LFO 2, Envelope, Follower
+                    case 1: p.fmSource = p.fmSource == FmLfo2 ? FmEnv : (p.fmSource == FmEnv ? FmLfo1 : FmLfo2); break;
+                    case 2: p.mode = 1 - p.mode; break;
+                    case 3: p.cvSource = p.cvSource == CvLfo1 ? CvEnv : CvLfo1; break;
+                    case 4: p.octSource = p.octSource == OctOff ? OctLfo2 : OctOff; break;
+                    default: p.fmSource = p.fmSource == FmOff ? FmLfo1 : FmOff; break;
+                }
+                e.setParams (p);
+            });
+            double worst = 0.0;
+            for (size_t i = 24002; i < o.l.size(); ++i)
+                worst = std::max (worst, (double) std::fabs (o.l[i] - 2.0f * o.l[i - 1] + o.l[i - 2]));
+            return worst;
+        };
+        const double held = sharpest (false), flipped = sharpest (true);
+        CHECK (flipped < 4.0 * held + 1.0e-4, "modulation menus changed while playing: no clicks (sharpest step %.5f, held %.5f)", flipped, held);
+        std::printf ("modulation menus flipped: sharpest step %.5f against %.5f held\n", flipped, held);
+    }
+}
+
+static void testNoiseAndSaw()
+{
+    const double sr = 48000.0;
+    // Noise: -10.8 dB RMS at unity (heard dry, Mix 0), a different noise on each side
+    {
+        Params p = plain();
+        p.cutoff = 1.0f;
+        p.resonance = 0.0f;
+        p.mix = 0.0f;
+        p.in1Source = In1Noise;
+        std::unique_ptr<Engine> e (make (p, sr));
+        Out o;
+        run (*e, sr, 1.0, {}, o);
+        const double lvl = db (rmsOf (o.l, 4800, o.l.size()));
+        double c = 0.0, a2 = 0.0, b2 = 0.0;
+        for (size_t i = 4800; i < o.l.size(); ++i) { c += (double) o.l[i] * o.r[i]; a2 += (double) o.l[i] * o.l[i]; b2 += (double) o.r[i] * o.r[i]; }
+        const double corr = c / std::sqrt (a2 * b2);
+        CHECK (std::fabs (lvl + 10.8) < 1.5, "Noise on In 1 at unity, dry: %.1f dB RMS (-10.8)", lvl);
+        CHECK (std::fabs (corr) < 0.05, "Noise: left and right are different noises (correlation %.3f)", corr);
+        // on In 3, at unity: as loud
+        Params q = p;
+        q.mix = 1.0f;
+        p.mix = 1.0f;
+        q.in1Source = In1Track; q.in1Level = 0.0f; q.in3Source = InNoise; q.in3Level = 0.5f;
+        std::unique_ptr<Engine> e1 (make (p, sr)), e3 (make (q, sr));
+        Out o1, o3;
+        run (*e1, sr, 1.0, {}, o1);
+        run (*e3, sr, 1.0, {}, o3);
+        const double l1 = db (rmsOf (o1.l, 4800, o1.l.size())), l3 = db (rmsOf (o3.l, 4800, o3.l.size()));
+        CHECK (std::fabs (l3 - l1) < 0.5, "Noise on In 3: as loud through the filter as on In 1 (%.1f and %.1f dB)", l3, l1);
+        std::printf ("Noise: %.1f dB RMS at unity, left/right correlation %.3f\n", lvl, corr);
+    }
+    // Note saw: at the note's pitch, -10.8 dB RMS, band-limited
+    {
+        Params p = plain();
+        p.cutoff = 1.0f;
+        p.resonance = 0.0f;
+        p.in1Source = In1NoteSaw;
+        p.keys = 0.0f;
+        std::unique_ptr<Engine> e (make (p, sr));
+        Out o;
+        run (*e, sr, 1.0, {}, o, 256, { { 0, 69, 1.0f, true } });
+        const double f = frequencyOf (o.l, 4800, o.l.size(), sr);
+        const double lvl = db (rmsOf (o.l, 4800, o.l.size()));
+        CHECK (std::fabs (1200.0 * std::log2 (f / 440.0)) < 1.0 && std::fabs (lvl + 10.8) < 1.0, "Note saw: A4 plays %.2f Hz at %.1f dB RMS", f, lvl);
+        // band-limited: a high note (C7, 2093 Hz); its 13th harmonic folds back to 20791 Hz, its 15th to 16605 Hz
+        std::unique_ptr<Engine> h (make (p, sr));
+        Out oh;
+        run (*h, sr, 1.0, {}, oh, 256, { { 0, 96, 1.0f, true } });
+        const double fund = amplitudeAt (oh.l, 4800, 48000, 2093.0, sr);
+        const double al = std::max (db (amplitudeAt (oh.l, 4800, 48000, 20791.0, sr) / fund), db (amplitudeAt (oh.l, 4800, 48000, 16605.0, sr) / fund));
+        // on In 2 a new note moves it
+        Params q = p;
+        q.in1Source = In1Track; q.in1Level = 0.0f; q.in2Source = InNoteSaw; q.in2Level = 0.5f;
+        std::unique_ptr<Engine> e2 (make (q, sr));
+        Out o2;
+        run (*e2, sr, 1.0, {}, o2, 256, { { 0, 57, 1.0f, true } });
+        const double f2 = frequencyOf (o2.l, 4800, o2.l.size(), sr);
+        CHECK (al < -40.0, "Note saw is band-limited (C7: folded-back harmonics %.1f dB)", al);
+        CHECK (std::fabs (1200.0 * std::log2 (f2 / 220.0)) < 1.0, "Note saw on In 2: A3 plays %.2f Hz", f2);
+        std::printf ("Note saw: A4 %.2f Hz at %.1f dB RMS; C7 aliases %.1f dB\n", f, lvl, al);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ 11. presets
+
+// Test material for level matching, each at -18 dB RMS: pink noise, a drum loop and a bass line (120 bpm, deterministic).
+static const int kBass[16] = { 28, 28, 40, 28, 31, 31, 33, 28, 28, 28, 40, 35, 33, 31, 28, 26 };
+
+static std::vector<float> material (int which, double sr, double seconds)
+{
+    const long n = (long) (seconds * sr);
+    std::vector<float> v ((size_t) n);
+    std::mt19937 g (1234u + (unsigned) which);
+    std::uniform_real_distribution<float> u (-1.0f, 1.0f);
+    if (which == 0)
+    {
+        auto src = pink (77, 1.0f);
+        for (long i = 0; i < n; ++i) { float l, r, a, b; src (i, l, r, a, b); v[(size_t) i] = l; }
+    }
+    else if (which == 1)
+    {
+        const double beat = 0.5;                                   // 120 bpm
+        double hpX = 0.0, hpY = 0.0, kPh = 0.0;
+        for (long i = 0; i < n; ++i)
+        {
+            const double t = (double) i / sr, inBeat = std::fmod (t, beat), in8 = std::fmod (t, beat * 0.5);
+            const int beatNo = (int) (t / beat) % 4;
+            double x = 0.0;
+            if (beatNo == 0 || beatNo == 2) { kPh += (45.0 + 80.0 * std::exp (-inBeat / 0.03)) / sr; x += 0.9 * std::sin (2.0 * kPi * kPh) * std::exp (-inBeat / 0.18); }
+            if (beatNo == 1 || beatNo == 3) x += (0.45 * u (g) + 0.3 * std::sin (2.0 * kPi * 185.0 * inBeat)) * std::exp (-inBeat / 0.09);
+            const double hat = u (g);
+            hpY = 0.95 * (hpY + hat - hpX); hpX = hat;
+            x += 0.25 * hpY * std::exp (-in8 / 0.025);
+            v[(size_t) i] = (float) x;
+        }
+    }
+    else
+    {
+        double ph = 0.0, lp = 0.0;
+        for (long i = 0; i < n; ++i)
+        {
+            const double t = (double) i / sr, step = 0.125;          // sixteenths
+            const int k = (int) (t / step) % 16;
+            const double hz = 440.0 * std::exp2 ((kBass[k] - 69) / 12.0), dt = hz / sr;
+            ph += dt; if (ph >= 1.0) ph -= 1.0;
+            double saw = 2.0 * ph - 1.0;                             // a band-limited saw (polyBLEP)
+            if (ph < dt) { const double x = ph / dt; saw -= x + x - x * x - 1.0; }
+            else if (ph > 1.0 - dt) { const double x = (ph - 1.0) / dt; saw -= x * x + x + x + 1.0; }
+            const double env = std::exp (-std::fmod (t, step) / 0.09);
+            lp += (1.0 - std::exp (-2.0 * kPi * 900.0 / sr)) * (saw * env - lp);
+            v[(size_t) i] = (float) lp;
+        }
+    }
+    const double r = rmsOf (v, 0, v.size());
+    for (auto& x : v) x = (float) (x * std::pow (10.0, -18.0 / 20.0) / r);
+    return v;
+}
+
+// The bass line's notes (sixteenths at 120 bpm, each held for 3/4 of its step), for the presets played by notes.
+static std::vector<Note> bassNotes (double sr, double seconds)
+{
+    std::vector<Note> v;
+    for (int k = 0; k * 0.125 < seconds; ++k)
+    {
+        const int n = kBass[k % 16];
+        v.push_back ({ (long) (k * 0.125 * sr), n, 0.8f, true });
+        v.push_back ({ (long) ((k * 0.125 + 0.09) * sr), n, 0.0f, false });
+    }
+    std::sort (v.begin(), v.end(), [] (const Note& a, const Note& b) { return a.at < b.at; });
+    return v;
+}
+
+// A preset's level against the test material (dB), averaged over the three; each one's too.
+static double presetLevel (const Params& p, bool byNotes, double sr, double each[3])
+{
+    double sum = 0.0;
+    const double secs = 6.0;
+    for (int m = 0; m < 3; ++m)
+    {
+        const auto in = material (m, sr, secs);
+        std::unique_ptr<Engine> e (make (p, sr));
+        Out o;
+        int blk = 0;
+        run (*e, sr, secs, [&] (long i, float& l, float& r, float&, float&) { l = r = in[(size_t) i]; }, o, 512,
+             byNotes ? bassNotes (sr, secs) : std::vector<Note> {}, [&] (long pos) { e->setTransport (120.0, true, (double) pos / sr * 2.0); ++blk; });
+        const size_t a = (size_t) (1.0 * sr);
+        const double outPow = 0.5 * (std::pow (rmsOf (o.l, a, o.l.size()), 2.0) + std::pow (rmsOf (o.r, a, o.r.size()), 2.0));
+        each[m] = db (std::sqrt (outPow) / rmsOf (in, a, in.size()));
+        sum += each[m];
+    }
+    return sum / 3.0;
+}
+
+static void testPresets (bool match)
+{
+    const double sr = 48000.0;
+    using namespace presets;
+    Params keep;
+    keep.snap = 2; keep.scale = 17; keep.key = 9; keep.quality = 2;
+    int kept = 0, matched = 0, bounded = 0;
+    double worst = 0.0;
+    for (int i = 0; i < kNumPresets; ++i)
+    {
+        const Params p = presetParams (i, keep);
+        if (p.snap == keep.snap && p.scale == keep.scale && p.key == keep.key && p.quality == keep.quality) ++kept;
+        if (i == 0)
+        {
+            const Params d;
+            CHECK (std::memcmp (&d.level, &p.level, sizeof (float)) == 0 && p.cutoff == d.cutoff && p.mode == d.mode, "Init = the first-load settings");
+            continue;
+        }
+        Params q = p;
+        q.quality = 1;
+        double each[3];
+        double lvl = presetLevel (q, kInfo[i].byNotes, sr, each);
+        if (match)
+        {
+            double dB = kLevelDb[i];
+            for (int it = 0; it < 5 && std::fabs (lvl) > 0.05; ++it)
+            {
+                dB = std::clamp (dB - lvl, -40.0, 12.0);
+                q.level = levelKnobFor ((float) dB);
+                lvl = presetLevel (q, kInfo[i].byNotes, sr, each);
+            }
+            std::printf ("match %2d %-24s Level %.1f dB -> %.2f dB (pink %.1f, drums %.1f, bass %.1f)\n", i, kInfo[i].name, dB, lvl, each[0], each[1], each[2]);
+            continue;
+        }
+        worst = std::max (worst, std::fabs (lvl));
+        if (std::fabs (lvl) <= 1.0) ++matched;
+        else std::printf ("  preset %s: %.2f dB from the material's level (pink %.1f, drums %.1f, bass %.1f)\n", kInfo[i].name, lvl, each[0], each[1], each[2]);
+        std::printf ("preset %2d %-24s %+.2f dB (pink %+.1f, drums %+.1f, bass %+.1f)%s\n", i, kInfo[i].name, lvl, each[0], each[1], each[2],
+                     kInfo[i].byNotes ? " played by notes" : "");
+        double mx = 0.0;
+        {
+            std::unique_ptr<Engine> e (make (p, sr));
+            Out o;
+            int k = 0;
+            run (*e, sr, 4.0, noise (3, 0.7f), o, 512, {}, [&] (long pos) { if (k++ % 20 == 0) e->noteOn (36 + k % 40, 0.9f); e->setTransport (128.0, true, (double) pos / sr * 128.0 / 60.0); });
+            mx = std::max (peakOf (o.l, 0, o.l.size()), peakOf (o.r, 0, o.r.size()));
+        }
+        if (std::isfinite (mx) && mx < 1.5) ++bounded;
+        else std::printf ("  preset %s with loud noise and notes: max %.2f\n", kInfo[i].name, mx);
+    }
+    if (match) return;
+    CHECK (kept == kNumPresets, "no preset changes Pitch Snap, Scale, Key or Quality (%d of %d)", kept, kNumPresets);
+    CHECK (matched == kNumPresets - 1, "presets level matched within 1 dB, averaged over pink noise, drums and bass (%d of %d; worst %.2f dB)",
+           matched, kNumPresets - 1, worst);
+    CHECK (bounded == kNumPresets - 1, "every preset with loud noise and notes stays bounded (%d of %d)", bounded, kNumPresets - 1);
+    std::printf ("presets: %d level matched within 1 dB (worst %.2f dB)\n", matched, worst);
+}
+
+// ------------------------------------------------------------------------------------------------ 12. CPU
+
 static void testCpu()
 {
     const double sr = 48000.0;
@@ -875,19 +1526,23 @@ static void testCpu()
     for (int q = 0; q < 3; ++q)
     {
         double worst = 0.0;
-        for (int mode : { 0, 1 })
+        for (int variant = 0; variant < 3; ++variant)
         {
-            // the worst case: all three inputs driven (subs on), audio-rate FM (tràigh) or the side chain as CV on every
-            // target with the VCA (àradh), high Resonance, the limiter, stereo
+            // the worst cases, with every modulation running: all three inputs driven (subs on, or Noise and Note saw),
+            // audio-rate FM and the note sine into 1V/Oct (tràigh), or the note sine as CV on every target with the VCA,
+            // the LFOs striking and the note sine into 1V/Oct (àradh); high Resonance, the limiter, notes, stereo
             Params p;
             p.quality = q;
-            p.mode = mode;
+            p.mode = variant == 2 ? ModeAradh : ModeTraigh;
             p.in1Level = p.in2Level = p.in3Level = 0.8f;
-            p.fmSource = FmSide; p.fmAmount = 1.0f;
+            if (variant == 1) { p.in2Source = InNoise; p.in3Source = InNoteSaw; }
+            p.fmSource = variant == 1 ? FmLfo1 : FmSide; p.fmAmount = 1.0f;
             p.resonance = 0.95f;
-            p.vcaRoute = RoutePre; p.cvSource = CvSide; p.cvAmount = 1.0f;
+            p.vcaRoute = RoutePre; p.cvSource = CvNoteSine; p.cvAmount = 1.0f;
             p.cvVca = p.cvCutoff = p.cvRes = p.cvDecay = true;
-            p.strikeBy = StrikeNotesOrGate;
+            p.strikeBy = StrikeLfo1;
+            p.lfoRate[0] = 1.0f; p.lfoShape[0] = ShapeRandomSmooth; p.lfoShape[1] = ShapeSine; p.lfoSync[1] = true;
+            p.octSource = OctNoteSine; p.octDepth = 0.1f;
             Engine e;
             e.setParams (p);
             e.prepare (sr, 512);
@@ -899,19 +1554,20 @@ static void testCpu()
             {
                 l = 0.5f * (float) std::sin (2.0 * kPi * 110.0 * i / sr); r = 0.5f * (float) std::sin (2.0 * kPi * 111.0 * i / sr);
                 sl = sr2 = 0.3f * (float) std::sin (2.0 * kPi * 300.0 * i / sr);
-            }, o, 512, notes, {}, true);
+            }, o, 512, notes, [&] (long pos) { e.setTransport (120.0, true, (double) pos / sr * 2.0); }, true);
             const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
             worst = std::max (worst, secs / 10.0 * 100.0);
         }
         pct[q] = worst;
     }
-    std::printf ("CPU: worst case (all inputs driven, audio-rate FM or CV on every target, notes, stereo), %% of one core at 48 kHz: 2x %.2f, 4x %.2f, 8x %.2f\n",
+    std::printf ("CPU: worst case (every modulation running: all inputs driven, audio-rate FM and 1V/Oct, or the note sine as CV on every target, LFO strikes, notes, stereo), %% of one core at 48 kHz: 2x %.2f, 4x %.2f, 8x %.2f\n",
                  pct[0], pct[1], pct[2]);
     CHECK (pct[0] < 10.0 && pct[1] < 15.0 && pct[2] < 30.0, "CPU limits (2x under 10%%, 4x under 15%%, 8x under 30%%): %.2f, %.2f, %.2f", pct[0], pct[1], pct[2]);
 }
 
-int main()
+int main (int argc, char** argv)
 {
+    if (argc > 1 && std::string (argv[1]) == "--match") { testPresets (true); return 0; }
     testFilter();
     testSelfOscillation();
     testRings();
@@ -922,6 +1578,13 @@ int main()
     testRobustness();
     testAliasing();
     testFirstLoad();
+    testFrozen();
+    testLfos();
+    testEnvelope();
+    testOctInput();
+    testNewMenuEntries();
+    testNoiseAndSaw();
+    testPresets (false);
     testCpu();
     std::printf ("engine tests: %d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

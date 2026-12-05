@@ -33,7 +33,7 @@ public:
     double getTailLengthSeconds() const override { return 6.0; }     // a 5 s strike, a 3:25 ring
 
     // The factory presets (Logic's preset menu, and the panel's): they set every control except Pitch Snap, Scale, Key
-    // and Quality (and Zoom). Milestone 1: Init only.
+    // and Quality (and Zoom). Init and 14 level-matched presets (0.2.0).
     int getNumPrograms() override { return hl::presets::kNumPresets; }
     int getCurrentProgram() override { return currentPreset.load(); }
     void setCurrentProgram (int index) override;

@@ -88,7 +88,7 @@ private:
 };
 
 // A small menu in a gold pill: an optional prefix ("SNAP") and the chosen entry's short name, with a chevron. Its pop-up
-// lists the full names. Bound to a parameter, or free (Zoom; the Preset menu of milestone 2).
+// lists the full names. Bound to a parameter, or free (Zoom; the Preset menu).
 class HlMenu : public juce::ComboBox
 {
 public:

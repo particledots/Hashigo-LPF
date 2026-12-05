@@ -2,8 +2,8 @@
 // Plain C++17, no plugin code.
 //
 // The list matches the plugin's full control list, which was fixed in the first build (0.1.0, milestone 1) so that saved
-// projects never change. The milestone 2 settings (modulation, Noise and Note saw) are already here in 0.1.0; until 0.2.0
-// they are stored but make no sound.
+// projects never change. The milestone 2 settings (modulation, Noise and Note saw) were already here in 0.1.0 (stored,
+// silent); they work from 0.2.0.
 
 #pragma once
 
@@ -16,22 +16,24 @@ namespace hl
     enum Mode { ModeTraigh = 0, ModeAradh = 1 };
 
     // The three mixer inputs. In 1's menu starts with the track; In 2's and In 3's with Sub (an octave-down square made
-    // from the input before it, the tràigh Signature Edition's dividers). Noise and Note saw work from 0.2.0.
+    // from the input before it, the tràigh Signature Edition's dividers). Noise (white, a separate one on each side) and
+    // Note saw (a band-limited saw at the last note's pitch) from 0.2.0.
     enum In1Source { In1Track = 0, In1Side, In1Noise, In1NoteSaw, kNumIn1Sources };
     enum InSubSource { InSub = 0, InSide, InNoise, InNoteSaw, kNumInSubSources };
 
-    // What drives the linear FM input (LFO 1, LFO 2, Envelope: 0.2.0).
+    // What drives the linear FM input (LFO 1, LFO 2, Envelope: from 0.2.0).
     enum FmSource { FmOff = 0, FmNoteSine, FmSide, FmLfo1, FmLfo2, FmEnv, kNumFmSources };
 
     enum VcaRoute { RoutePre = 0, RoutePost = 1 };
-    // What strikes the impulse envelope (the Strike button always does; LFO 1 and LFO 2: 0.2.0).
+    // What strikes the impulse envelope (the Strike button always does; LFO 1 and LFO 2, from 0.2.0: once per cycle, where
+    // its square would rise).
     enum StrikeBy { StrikeNotes = 0, StrikeGate, StrikeNotesOrGate, StrikeLfo1, StrikeLfo2, kNumStrikeBy };
     enum FollowFrom { FollowPre = 0, FollowPost = 1 };
     // What the Gate/Follow toggle sends into the CV input when the CV menu is on Normal (the hardware's normalling).
     enum ToCv { ToCvOff = 0, ToCvFollow, ToCvGate, kNumToCv };
-    // The CV input's source (LFO 1, LFO 2, Envelope, Note sine: 0.2.0).
+    // The CV input's source (LFO 1, LFO 2, Envelope, Note sine: from 0.2.0).
     enum CvSource { CvNormal = 0, CvSide, CvLfo1, CvLfo2, CvEnv, CvNoteSine, kNumCvSources };
-    // Milestone 2: the 1V/Oct modulation input's source.
+    // The 1V/Oct modulation input's source (from 0.2.0).
     enum OctSource { OctOff = 0, OctLfo1, OctLfo2, OctEnv, OctFollow, OctNoteSine, OctSide, kNumOctSources };
     enum LfoShape { ShapeSine = 0, ShapeTriangle, ShapeSawUp, ShapeSawDown, ShapeSquare, ShapeRandomSteps, ShapeRandomSmooth, kNumShapes };
 
@@ -120,11 +122,20 @@ namespace hl
     inline constexpr float kFollowVolts = 8.0f, kGateVolts = 5.0f, kAudioVolts = 5.0f;
     inline constexpr float kCvVcaVolts = 7.2f, kCvOctPerVolt = 0.5f, kCvKnobVolts = 5.0f;
 
-    // Milestone 2 curves (fixed now, so the controls' read-outs never change).
-    inline float lfoHz (float v) { return 0.01f * std::pow (2000.0f, std::clamp (v, 0.0f, 1.0f)); }        // 0.01 .. 20 Hz
-    inline float envAttackMs (float v) { return 0.5f * std::pow (4000.0f, std::clamp (v, 0.0f, 1.0f)); }  // 0.5 ms .. 2 s
-    inline float envTimeMs (float v) { return 5.0f * std::pow (2000.0f, std::clamp (v, 0.0f, 1.0f)); }    // 5 ms .. 10 s
-    inline constexpr float kOctModMax = 4.0f;                                                              // +-4 octaves
+    // Modulation (fixed in 0.1.0, so the controls' read-outs never change; working from 0.2.0).
+    // LFO rate 0.01 .. 20 Hz. The LFOs are -1 .. +1, band-limited (two one-pole smoothers at about 160 Hz).
+    inline float lfoHz (float v) { return 0.01f * std::pow (2000.0f, std::clamp (v, 0.0f, 1.0f)); }
+    // The Envelope (ADSR, 0 .. 1, held while a note is held): Attack 0.5 ms .. 2 s (straight up to the top); Decay and
+    // Release 5 ms .. 10 s (the time to go 99% of the way, to Sustain or to nothing).
+    inline float envAttackMs (float v) { return 0.5f * std::pow (4000.0f, std::clamp (v, 0.0f, 1.0f)); }
+    inline float envTimeMs (float v) { return 5.0f * std::pow (2000.0f, std::clamp (v, 0.0f, 1.0f)); }
+    // The 1V/Oct modulation input: Depth -1 .. +1 moves the cutoff up to +-4 octaves for a full-size source (an LFO at its
+    // peak, the Envelope at the top, the follower at 8 V, the note sine or the side chain at full scale).
+    inline constexpr float kOctModMax = 4.0f;
+    // The new sources in the CV menu, in volts: the LFOs and the note sine +-5 V, the Envelope 0 .. 8 V.
+    inline constexpr float kLfoVolts = 5.0f, kEnvVolts = 8.0f, kNoteSineVolts = 5.0f;
+    // Noise and Note saw as mixer sources: 0.5 at their peaks (as loud as each other: -10.8 dB RMS before the level).
+    inline constexpr float kSourcePeak = 0.5f;
 
     // LFO Sync on: the Rate knob picks one of these lengths of one cycle (in beats; a bar is 4 beats), slowest first.
     inline constexpr int kNumDivisions = 16;
@@ -188,7 +199,7 @@ namespace hl
         int cvSource = CvNormal;
         float cvAmount = 0.0f;                // -1 .. +1
         bool cvVca = false, cvCutoff = false, cvRes = false, cvDecay = false;
-        // milestone 2 (stored since 0.1.0, used from 0.2.0)
+        // modulation (stored since 0.1.0, working from 0.2.0)
         float lfoRate[2] = { 0.4f, 0.55f };
         int lfoShape[2] = { ShapeSine, ShapeSine };
         bool lfoSync[2] = { false, false };

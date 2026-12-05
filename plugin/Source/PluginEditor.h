@@ -4,10 +4,11 @@
 // Drawing is split in two so the panel stays light to draw (as in Anamnesis 0.3.1 and MODUQUAD):
 //   - the fixed artwork (frames, titles, labels, knob arcs, the static texts) is a child component drawn once into a
 //     stored picture (drawn again only when the window opens, the zoom changes or the mode is switched, since each mode
-//     dims the other's sections);
-//   - 30 times a second only the live areas are redrawn: the response strip, the signal path, the value texts, the
-//     input lamps, the ÷2 links, the VCA, follower and CV meters, the gate lamp. Nothing is drawn while the window is
-//     closed.
+//     dims the other's sections, or when the follower starts or stops driving the 1V/Oct input in tràigh mode);
+//   - 30 times a second only the live areas are redrawn: the response strip, the signal path, the input lamps, the ÷2
+//     links, the VCA, follower and CV meters, the gate lamp, the LFOs' lamps, the Envelope's and the 1V/Oct meters;
+//   - a knob's value text, and the preset's two lines, only when they change (0.2.0). Nothing is drawn while the window
+//     is closed.
 
 #pragma once
 
@@ -29,9 +30,11 @@ public:
     // the knobs and their value texts' room.
     juce::Component& getBackdrop() { return backdrop; }
     static juce::Array<juce::Rectangle<int>> liveAreas();
+    static juce::Rectangle<int> presetArea();
     std::vector<HlMenu*> getMenus();
     struct KnobInfo { const char* id; float x, y, r; const char* label; bool bipolar; float room; };
     static const std::vector<KnobInfo>& knobInfo();
+    static juce::Rectangle<int> valueArea (const KnobInfo&);   // where its value is drawn
     void refresh() { timerCallback(); }
 
 private:
@@ -50,6 +53,7 @@ private:
     void paintStrip (juce::Graphics&);
     void paintPath (juce::Graphics&);
     void dim (juce::Component*, bool dimmed);
+    juce::Component* findChildById (const char* id) const;
     juce::String valueText (const char* id) const;
 
     HashigoAudioProcessor& proc;
@@ -64,9 +68,11 @@ private:
 
     // the live state shown (updated 30 times a second)
     hl::Params shown;
-    int shownMode = -1;
+    int shownMode = -1;                     // the mode x 2, + 1 while the follower drives 1V/Oct in tràigh mode
     float meterIn[3] = {}, meterOut[2] = {};
     int lastStrikes = 0, strikeFrames = 0;
+    juce::StringArray shownValues;          // each knob's value text as last drawn (+ whether dimmed)
+    int shownPreset = -1;
 };
 
 class HashigoAudioProcessorEditor : public juce::AudioProcessorEditor
