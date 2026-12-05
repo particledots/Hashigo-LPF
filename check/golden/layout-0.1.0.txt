@@ -1,0 +1,50 @@
+0 mode v1 | Mode | range 0.0000..1.0000 step 1.0000 | default 0.0000 | choices tràigh;àradh
+1 in1Source v1 | In 1 source | range 0.0000..3.0000 step 1.0000 | default 0.0000 | choices Track;Side chain;Noise;Note saw
+2 in1Level v1 | In 1 level | range 0.0000..1.0000 step 0.0000 | default 0.6200
+3 in2Source v1 | In 2 source | range 0.0000..3.0000 step 1.0000 | default 0.0000 | choices Sub (from In 1);Side chain;Noise;Note saw
+4 in2Level v1 | In 2 level | range 0.0000..1.0000 step 0.0000 | default 0.0000
+5 in3Source v1 | In 3 source | range 0.0000..3.0000 step 1.0000 | default 0.0000 | choices Sub (from In 2);Side chain;Noise;Note saw
+6 in3Level v1 | In 3 level | range 0.0000..1.0000 step 0.0000 | default 0.0000
+7 cutoff v1 | Cutoff | range 0.0000..1.0000 step 0.0000 | default 0.5927
+8 fine v1 | Fine | range -600.0000..600.0000 step 0.0000 | default 0.0000
+9 resonance v1 | Resonance | range 0.0000..1.0000 step 0.0000 | default 0.5000
+10 keys v1 | Keys | range 0.0000..1.0000 step 0.0000 | default 1.0000
+11 pitchSnap v1 | Pitch Snap | range 0.0000..2.0000 step 1.0000 | default 0.0000 | choices Off;Semitones;Steps
+12 pitchScale v1 | Pitch Scale | range 0.0000..28.0000 step 1.0000 | default 0.0000 | choices Off;Major (Ionian);Dorian;Phrygian;Lydian;Mixolydian;Aeolian (Natural Minor);Locrian;Harmonic Minor;Melodic Minor;Harmonic Major;Hungarian Minor;Phrygian Dominant;Double Harmonic (Byzantine);Neapolitan Minor;Neapolitan Major;Enigmatic;Major Pentatonic;Minor Pentatonic;Blues;Hirajoshi;In Sen;Kumoi;Iwato;Whole Tone;Octatonic (Whole-Half);Octatonic (Half-Whole);Prometheus;Chromatic
+13 pitchKey v1 | Key | range 0.0000..11.0000 step 1.0000 | default 0.0000 | choices C;C#;D;D#;E;F;F#;G;G#;A;A#;B
+14 fmSource v1 | FM source | range 0.0000..5.0000 step 1.0000 | default 0.0000 | choices Off;Note sine;Side chain;LFO 1;LFO 2;Envelope
+15 fmAmount v1 | FM amount | range 0.0000..1.0000 step 0.0000 | default 0.2000
+16 level v1 | Level | range 0.0000..1.0000 step 0.0000 | default 0.8833
+17 mix v1 | Mix | range 0.0000..1.0000 step 0.0000 | default 1.0000
+18 limit v1 | Limit | range 0.0000..1.0000 step 1.0000 | default 1.0000 | switch
+19 quality v1 | Quality | range 0.0000..2.0000 step 1.0000 | default 1.0000 | choices 2x;4x;8x
+20 vcaRoute v1 | VCA route | range 0.0000..1.0000 step 1.0000 | default 1.0000 | choices Pre;Post
+21 bias v1 | Bias | range 0.0000..1.0000 step 0.0000 | default 0.5000
+22 strikeBy v1 | Strike by | range 0.0000..4.0000 step 1.0000 | default 0.0000 | choices Notes;Gate;Notes or Gate;LFO 1;LFO 2
+23 decay v1 | Decay | range 0.0000..1.0000 step 0.0000 | default 0.5000
+24 sweep v1 | Sweep | range 0.0000..1.0000 step 0.0000 | default 0.6000
+25 velocity v1 | Velocity | range 0.0000..1.0000 step 1.0000 | default 1.0000 | switch
+26 strike v1 | Strike | range 0.0000..1.0000 step 1.0000 | default 0.0000 | switch
+27 followFrom v1 | Follow from | range 0.0000..1.0000 step 1.0000 | default 1.0000 | choices Pre;Post
+28 followAttack v1 | Follow attack | range 0.0000..1.0000 step 0.0000 | default 0.5663
+29 followRelease v1 | Follow release | range 0.0000..1.0000 step 0.0000 | default 0.5000
+30 threshold v1 | Threshold | range -60.0000..0.0000 step 0.0000 | default -24.0000
+31 toCv v1 | To CV | range 0.0000..2.0000 step 1.0000 | default 1.0000 | choices Off;Follow;Gate
+32 cvSource v1 | CV source | range 0.0000..5.0000 step 1.0000 | default 0.0000 | choices Normal (Gate/Follow);Side chain;LFO 1;LFO 2;Envelope;Note sine
+33 cvAmount v1 | CV amount | range -1.0000..1.0000 step 0.0000 | default 0.0000
+34 cvVca v1 | CV to VCA | range 0.0000..1.0000 step 1.0000 | default 0.0000 | switch
+35 cvCutoff v1 | CV to Cutoff | range 0.0000..1.0000 step 1.0000 | default 0.0000 | switch
+36 cvRes v1 | CV to Resonance | range 0.0000..1.0000 step 1.0000 | default 0.0000 | switch
+37 cvDecay v1 | CV to Decay | range 0.0000..1.0000 step 1.0000 | default 0.0000 | switch
+38 lfo1Rate v1 | LFO 1 rate | range 0.0000..1.0000 step 0.0000 | default 0.4000
+39 lfo1Shape v1 | LFO 1 shape | range 0.0000..6.0000 step 1.0000 | default 0.0000 | choices Sine;Triangle;Saw up;Saw down;Square;Random steps;Random smooth
+40 lfo1Sync v1 | LFO 1 sync | range 0.0000..1.0000 step 1.0000 | default 0.0000 | switch
+41 lfo2Rate v1 | LFO 2 rate | range 0.0000..1.0000 step 0.0000 | default 0.5500
+42 lfo2Shape v1 | LFO 2 shape | range 0.0000..6.0000 step 1.0000 | default 0.0000 | choices Sine;Triangle;Saw up;Saw down;Square;Random steps;Random smooth
+43 lfo2Sync v1 | LFO 2 sync | range 0.0000..1.0000 step 1.0000 | default 0.0000 | switch
+44 envAttack v1 | Envelope attack | range 0.0000..1.0000 step 0.0000 | default 0.2000
+45 envDecay v1 | Envelope decay | range 0.0000..1.0000 step 0.0000 | default 0.4500
+46 envSustain v1 | Envelope sustain | range 0.0000..1.0000 step 0.0000 | default 0.6000
+47 envRelease v1 | Envelope release | range 0.0000..1.0000 step 0.0000 | default 0.5000
+48 octSource v1 | 1V/Oct source | range 0.0000..6.0000 step 1.0000 | default 0.0000 | choices Off;LFO 1;LFO 2;Envelope;Follower;Note sine;Side chain
+49 octDepth v1 | 1V/Oct depth | range -1.0000..1.0000 step 0.0000 | default 0.0000
